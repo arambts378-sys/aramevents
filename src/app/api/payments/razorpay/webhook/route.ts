@@ -109,6 +109,7 @@ async function handlePaidOrder(orderId: string, payment: PaymentEntity) {
       t_shirt_size: saved.t_shirt_size,
       emergency_contact_name: saved.emergency_contact_name,
       emergency_contact_phone: saved.emergency_contact_phone,
+      whatsapp_opt_in: saved.whatsapp_opt_in,
       ticket_type_id: (row as { ticket_type_id?: string }).ticket_type_id,
       quantity: 1,
       payment_order_id: orderId,

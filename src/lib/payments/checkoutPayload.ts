@@ -19,6 +19,7 @@ const TICKET_FIELDS = [
   'emergency_contact_phone',
   'city',
   'medical_notes',
+  'whatsapp_opt_in',
 ] as const;
 
 const SPONSOR_FIELDS = [

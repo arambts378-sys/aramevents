@@ -5,6 +5,8 @@ import { isPublicRegistrationEnabled } from '@/lib/security/publicRegistration';
 import Link from 'next/link';
 import { resolveWebsiteTheme, websiteThemeTokens } from '@/lib/events/websiteTheme';
 import { razorpayStatus } from '@/lib/payments/razorpay';
+import { whatsappTicketsEnabled } from '@/services/whatsappTickets.server';
+import { phoneOtpEnabled } from '@/services/phoneOtp.server';
 
 export default async function PublicRegistrationPage({
   params,
@@ -131,11 +133,18 @@ export default async function PublicRegistrationPage({
   const website = (websiteRow?.website ?? null) as { published?: unknown; draft?: unknown; templateId?: string } | null;
   const websiteConfig = website?.published ?? website?.draft ?? (website?.templateId ? website : null);
   const themeStyle = websiteConfig ? websiteThemeTokens(resolveWebsiteTheme(websiteConfig)) : undefined;
+  // The seating / entry plan the organizer added to the website's venue section, if any.
+  const venueContent = ((websiteConfig as { sections?: { type?: string; content?: Record<string, unknown> | null }[] } | null)?.sections ?? [])
+    .find((section) => section?.type === 'venue')?.content;
+  const layoutSrc = typeof venueContent?.layoutImage === 'string' ? venueContent.layoutImage.trim() : '';
+  const layoutTitle = typeof venueContent?.layoutTitle === 'string' ? venueContent.layoutTitle.trim() : '';
+  const venueLayout = layoutSrc ? { src: layoutSrc, title: layoutTitle || 'Venue layout' } : null;
 
   return (
     <PublicRegistrationClient
       themeStyle={themeStyle}
       paymentsEnabled={(await razorpayStatus()).ready}
+      whatsappEnabled={whatsappTicketsEnabled()}
       event={event}
       settings={settings} 
       slug={slug} 
@@ -145,6 +154,9 @@ export default async function PublicRegistrationPage({
       sponsorPackages={sponsorPackages || []}
       initialRole={as === 'sponsor' || as === 'partner' ? as : 'attendee'}
       initialTicketId={typeof ticket === 'string' ? ticket : undefined}
+      venueLayout={venueLayout}
+      phoneOtpRequired={phoneOtpEnabled()}
+      isConcert={/concert/i.test(event.type || '') || (websiteConfig as { templateId?: string } | null)?.templateId === 'concert'}
     />
   );
 }

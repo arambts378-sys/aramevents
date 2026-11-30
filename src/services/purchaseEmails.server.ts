@@ -32,7 +32,7 @@ function absolute(path: string) {
   return path.startsWith('http') ? path : `${base}${path.startsWith('/') ? '' : '/'}${path}`;
 }
 
-function eventWhen(event: { start_date?: string | null; start_time?: string | null; end_time?: string | null }) {
+export function eventWhen(event: { start_date?: string | null; start_time?: string | null; end_time?: string | null }) {
   if (!event.start_date) return 'Date to be announced';
   const date = new Date(`${event.start_date}T00:00:00`).toLocaleDateString('en-IN', {
     weekday: 'short',

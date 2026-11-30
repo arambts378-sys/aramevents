@@ -80,7 +80,6 @@ interface DrawTicketInput {
   distance: string;
   qr: HTMLImageElement;
   registrationNumber: string;
-  fullName: string;
   email: string;
 }
 
@@ -132,8 +131,8 @@ function drawTicket(t: DrawTicketInput): HTMLCanvasElement {
   const tierH = tierLines.length ? TIER.marginTop + TIER.padY * 2 + TIER.labelH + TIER.gap + TIER.lineH * tierLines.length : 0;
   probe.font = font(400, 13);
   const venueLines = wrapText(probe, t.venue, INNER - 62 - 14);
-  probe.font = font(800, 17);
-  const personLines = wrapText(probe, t.fullName.replace(/\b\p{L}/gu, (c) => c.toUpperCase()), INNER);
+  // Tickets carry no attendee name: the ticket ID and QR code identify the ticket.
+  const personLines: string[] = [];
   probe.font = font(400, 12);
   const emailLines = t.email ? wrapText(probe, t.email, INNER) : [];
   probe.font = font(600, 12);
@@ -354,8 +353,6 @@ export function TicketTemplate({ data, className = '', accent, backdrop = '#F5F4
   }, [rawToken]);
 
   const isWalkathon = event?.type === 'Walkathon';
-  const fullName =
-    attendee.full_name || `${attendee.firstName || attendee.first_name || ''} ${attendee.lastName || attendee.last_name || ''}`.trim();
 
   // Registration pages pass the event row (start_date, start_time, location); older callers passed date/venue.
   const startDate = event?.start_date || event?.startDate || event?.date;
@@ -395,7 +392,6 @@ export function TicketTemplate({ data, className = '', accent, backdrop = '#F5F4
         distance: isWalkathon && distanceCategory?.name ? String(distanceCategory.name) : '',
         qr: qrImg,
         registrationNumber,
-        fullName,
         email: attendee.email || '',
       });
       const dataUrl = canvas.toDataURL('image/png');
@@ -521,9 +517,8 @@ export function TicketTemplate({ data, className = '', accent, backdrop = '#F5F4
 
           {/* Attendee */}
           <div style={{ padding: '14px 22px 18px', textAlign: 'center' }}>
-            <div style={{ fontSize: 17, lineHeight: '22px', fontWeight: 800, color: INK, textTransform: 'capitalize', wordBreak: 'break-word' }}>{fullName}</div>
             {attendee.email && (
-              <div style={{ marginTop: 2, fontSize: 12, lineHeight: '16px', color: MUTED, overflowWrap: 'anywhere' }}>{attendee.email}</div>
+              <div style={{ fontSize: 12, lineHeight: '16px', color: MUTED, overflowWrap: 'anywhere' }}>{attendee.email}</div>
             )}
           </div>
 

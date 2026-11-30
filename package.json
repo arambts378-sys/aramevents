@@ -16,6 +16,7 @@
     "test:agent": "node scripts/run-agent-tests.cjs",
     "test:assistant": "node scripts/run-assistant-tests.cjs",
     "test:import": "node scripts/run-attendee-import-tests.cjs",
+    "test:whatsapp": "node scripts/run-whatsapp-tests.cjs",
     "check:smtp": "node scripts/check-smtp.cjs",
     "test:super-admin": "node scripts/run-super-admin-tests.cjs",
     "provision:super-admin": "node scripts/provision-super-admin.cjs",
