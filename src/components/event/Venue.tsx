@@ -3,6 +3,7 @@ import { VenueVariant } from "@/data/templates";
 import Link from "next/link";
 import { ConcertVenue } from "./concert/ConcertSections";
 import { VenueMap, hasMappableVenue, venueMapLinks } from "./VenueMap";
+import { VenueLayout } from "./VenueLayout";
 
 interface VenueProps {
   event: EventData;
@@ -223,6 +224,7 @@ export default function Venue({ event, section, variant = "split" }: VenueProps)
           </div>
         )}
 
+        <VenueLayout src={content.layoutImage} title={content.layoutTitle} />
       </div>
     </section>
   );

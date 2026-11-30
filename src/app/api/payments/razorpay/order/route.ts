@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { isPublicRegistrationEnabled } from '@/lib/security/publicRegistration';
 import { razorpayClient, razorpayKeys } from '@/lib/payments/razorpay';
 import { ticketCheckoutPayload } from '@/lib/payments/checkoutPayload';
+import { isPhoneVerified, phoneOtpEnabled } from '@/services/phoneOtp.server';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Online payment is not set up for this site yet.' }, { status: 503 });
   }
 
-  let body: { eventId?: string; ticketTypeId?: string; email?: string; name?: string; phone?: string; checkout?: unknown };
+  let body: { eventId?: string; ticketTypeId?: string; email?: string; name?: string; phone?: string; checkout?: unknown; phoneVerification?: string };
   try {
     body = await request.json();
   } catch {
@@ -27,6 +28,11 @@ export async function POST(request: Request) {
   const email = body.email?.trim().toLowerCase() ?? '';
   if (!UUID.test(body.eventId ?? '') || !UUID.test(body.ticketTypeId ?? '') || !EMAIL.test(email)) {
     return NextResponse.json({ error: 'Choose a ticket and enter a valid email first.' }, { status: 400 });
+  }
+  // No payment until the buyer has verified, on WhatsApp, the mobile number the ticket is booked to.
+  const checkoutPhone = (body.checkout as { phone?: unknown } | null | undefined)?.phone;
+  if (phoneOtpEnabled() && !isPhoneVerified(checkoutPhone, body.phoneVerification)) {
+    return NextResponse.json({ error: 'Verify your mobile number with the WhatsApp code first.' }, { status: 403 });
   }
 
   const db = createAdminClient();

@@ -8,6 +8,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { refundUnusedTicketPayment } from '@/lib/payments/razorpay';
 import { issueInvoice } from '@/lib/payments/invoices.server';
 import { sendTicketEmail } from '@/services/purchaseEmails.server';
+import { isWhatsAppOptIn, sendTicketWhatsApp } from '@/services/whatsappTickets.server';
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
 
 export type RegistrationActionResult =
@@ -19,6 +20,8 @@ export type RegistrationActionResult =
       /** The event has an email integration, so a ticket email was attempted. */
       emailQueued: boolean;
       emailDeliveryFailed: boolean;
+      /** The attendee asked for their ticket on WhatsApp and it was sent. */
+      whatsappSent: boolean;
       /** Private link to the invoice, for paid tickets */
       invoiceUrl?: string | null;
     }
@@ -45,6 +48,8 @@ export type TicketPersonData = {
   t_shirt_size?: string;
   emergency_contact_name?: string;
   emergency_contact_phone?: string;
+  /** Ticked "Also send my ticket on WhatsApp" (true from the form, 'yes' from a saved checkout) */
+  whatsapp_opt_in?: boolean | string;
 };
 
 /**
@@ -234,6 +239,38 @@ export async function completeTicketRegistration(
     emailDeliveryFailed = true;
   }
 
+  // 4. Ticket on WhatsApp, when the attendee asked for it
+  let whatsappSent = false;
+  if (isWhatsAppOptIn(personData.whatsapp_opt_in)) {
+    const supabase = createAdminClient();
+    // Remember the choice, so the organizer's "Resend ticket" also sends it on WhatsApp.
+    const { data: reg } = await supabase.from('registrations').select('metadata').eq('id', result.registration_id).maybeSingle();
+    await supabase
+      .from('registrations')
+      .update({ metadata: { ...((reg?.metadata as Record<string, unknown>) ?? {}), whatsapp_opt_in: true } })
+      .eq('id', result.registration_id);
+
+    if (alreadyBooked) {
+      // The first finisher of this order already sent it.
+      whatsappSent = true;
+    } else if (qrToken) {
+      const outcome = await sendTicketWhatsApp({ eventId, registrationId: result.registration_id, qrToken });
+      whatsappSent = outcome === 'sent';
+      if (outcome === 'failed' || outcome === 'no_phone') {
+        await recordPlatformActivity({
+          workspaceId: await resolveActivityWorkspace(eventId),
+          action: 'integration.delivery_failed',
+          resourceType: 'registration',
+          resourceId: result.registration_id,
+          outcome: 'failure',
+          errorCode: 'INTEGRATION_DELIVERY_FAILED',
+          correlationId: getActivityCorrelationId(),
+          metadata: { provider: 'whatsapp', eventType: 'qr_delivery', reason: outcome === 'no_phone' ? 'invalid_phone' : 'send_failed' },
+        });
+      }
+    }
+  }
+
   return {
     ok: true,
     registration_id: result.registration_id,
@@ -241,6 +278,7 @@ export async function completeTicketRegistration(
     qrToken,
     emailQueued,
     emailDeliveryFailed,
+    whatsappSent,
     invoiceUrl,
   };
 }

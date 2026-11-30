@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { registrationsService } from '@/services/registrations';
 import { EventRegistrationSettings } from '@/types';
@@ -23,6 +23,8 @@ interface Props {
   themeStyle?: React.CSSProperties;
   /** Razorpay keys are configured, so paid tickets can be bought online */
   paymentsEnabled?: boolean;
+  /** Aram's WhatsApp number is set up, so attendees can also get their ticket on WhatsApp */
+  whatsappEnabled?: boolean;
   event: any;
   settings: EventRegistrationSettings | null;
   slug: string;
@@ -33,9 +35,15 @@ interface Props {
   initialRole?: 'attendee' | SponsorKind;
   /** A ticket chosen on the event website ("Book" on a ticket), selected when it can be bought */
   initialTicketId?: string;
+  /** The seating / entry plan from the website's venue section, shown under the event summary */
+  venueLayout?: { src: string; title: string } | null;
+  /** A concert: organization and job title mean nothing to a ticket buyer, so they are not asked */
+  isConcert?: boolean;
+  /** Buyers must verify their mobile number with a WhatsApp code before they can book */
+  phoneOtpRequired?: boolean;
 }
 
-export default function PublicRegistrationClient({ themeStyle, paymentsEnabled = false, event, settings, slug, walkathonDistances = [], isWalkathon = false, tickets = [], sponsorPackages = [], initialRole = 'attendee', initialTicketId }: Props) {
+export default function PublicRegistrationClient({ themeStyle, paymentsEnabled = false, whatsappEnabled = false, event, settings, slug, walkathonDistances = [], isWalkathon = false, tickets = [], sponsorPackages = [], initialRole = 'attendee', initialTicketId, venueLayout = null, isConcert = false, phoneOtpRequired = false }: Props) {
   /** Wraps a screen in the website's theme: colours, fonts and button corners. */
   const themed = (screen: React.ReactNode) => (
     <div
@@ -90,9 +98,14 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
     emergency_contact_name: '',
     emergency_contact_phone: ''
   });
+  // Opt-in for the WhatsApp ticket. WhatsApp requires the attendee to ask for it.
+  const [whatsappOptIn, setWhatsappOptIn] = useState(true);
+  // Proof from the server that this number was verified with a WhatsApp code. Editing the number voids it.
+  const [phoneProof, setPhoneProof] = useState<{ phone: string; token: string } | null>(null);
+  const sendOnWhatsApp = whatsappEnabled && whatsappOptIn;
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [successData, setSuccessData] = useState<{ registration_number: string, emailQueued?: boolean, emailDeliveryFailed?: boolean, qrToken?: string, invoiceUrl?: string | null } | null>(null);
+  const [successData, setSuccessData] = useState<{ registration_number: string, emailQueued?: boolean, emailDeliveryFailed?: boolean, whatsappSent?: boolean, qrToken?: string, invoiceUrl?: string | null } | null>(null);
 
   const selectedTicket = tickets?.find(t => t.id === selectedTicketId) || null;
   const isPaidSelected = selectedTicket?.ticket_type === 'paid';
@@ -131,6 +144,11 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
       focusFirstError();
       return;
     }
+    const phoneToken = phoneProof && phoneProof.phone === formData.phone.trim() ? phoneProof.token : null;
+    if (phoneOtpRequired && !phoneToken) {
+      setFormError('Verify your mobile number with the code we send on WhatsApp first.');
+      return;
+    }
 
     setIsSubmitting(true);
     setFormError(null);
@@ -141,7 +159,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
       try {
         paidOrderId = await payWithRazorpay({
           orderUrl: '/api/payments/razorpay/order',
-          orderBody: { eventId: event.id, ticketTypeId: selectedTicket.id, email: formData.email.trim(), checkout: formData },
+          orderBody: { eventId: event.id, ticketTypeId: selectedTicket.id, email: formData.email.trim(), phoneVerification: phoneToken, checkout: { ...formData, whatsapp_opt_in: sendOnWhatsApp ? 'yes' : '' } },
           title: event.name,
           name: `${formData.first_name} ${formData.last_name}`.trim(),
           email: formData.email.trim(),
@@ -165,6 +183,8 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
         cleanData.quantity = 1;
       }
       if (paidOrderId) cleanData.payment_order_id = paidOrderId;
+      if (sendOnWhatsApp) cleanData.whatsapp_opt_in = true;
+      if (phoneToken) cleanData.phone_verification = phoneToken;
       
       const result = await submitRegistrationServerAction(event.id, cleanData);
       if (!result.ok) {
@@ -183,6 +203,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
         registration_number: result.registration_number,
         emailQueued: result.emailQueued,
         emailDeliveryFailed: result.emailDeliveryFailed,
+        whatsappSent: result.whatsappSent,
         invoiceUrl: result.invoiceUrl,
         qrToken: result.qrToken
       });
@@ -259,7 +280,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                 <>Your spot is saved. Download or print your ticket below.</>
               ) : (
                 <>
-                  We&rsquo;ve emailed your ticket{successData.invoiceUrl ? ' and invoice' : ''} to <strong className="font-semibold text-on-surface">{formData.email}</strong>.
+                  We&rsquo;ve emailed your ticket{successData.invoiceUrl ? ' and invoice' : ''} to <strong className="font-semibold text-on-surface">{formData.email}</strong>{successData.whatsappSent ? <> and sent it on WhatsApp to <strong className="font-semibold text-on-surface">{formData.phone}</strong></> : null}.
                 </>
               )}
             </p>
@@ -281,6 +302,13 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
             <div className="mt-5 flex w-full items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-left text-[14px] text-amber-900 print:hidden">
               <span className="material-symbols-outlined text-[20px] text-amber-600" aria-hidden="true">mail</span>
               <p>We couldn&rsquo;t send the confirmation email, so keep this ticket: download it or save it as a PDF.</p>
+            </div>
+          )}
+
+          {sendOnWhatsApp && !successData.whatsappSent && successData.qrToken && (
+            <div className="mt-5 flex w-full items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-left text-[14px] text-amber-900 print:hidden">
+              <span className="material-symbols-outlined text-[20px] text-amber-600" aria-hidden="true">chat</span>
+              <p>We couldn&rsquo;t send your ticket on WhatsApp to {formData.phone}. Check that the number has WhatsApp, and keep this ticket: download it or save it as a PDF.</p>
             </div>
           )}
 
@@ -322,7 +350,10 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
   const update = (key: keyof typeof formData) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setFormData({ ...formData, [key]: e.target.value });
 
+  const phoneVerified = Boolean(phoneProof && phoneProof.phone === formData.phone.trim());
+  const needsPhoneVerification = phoneOtpRequired && role === 'attendee' && !phoneVerified;
   const submitDisabled =
+    needsPhoneVerification ||
     isSubmitting || (isWalkathon && walkathonDistances.length === 0) || (isPaidSelected && !paymentsEnabled) || isTicketUnavailable;
   const hasTickets = tickets && tickets.length > 0;
   const heading = role === 'attendee' ? settings?.title?.trim() || 'Register for this event' : `Become a ${role}`;
@@ -353,8 +384,10 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
       <main className="flex-1 px-4 py-8 sm:px-6 sm:py-12">
         <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-10">
           {/* Event summary */}
-          <aside className="lg:sticky lg:top-24 lg:self-start">
+          {/* A tall venue plan would not fit a sticky column, so the summary only sticks without one. */}
+          <aside className={venueLayout ? 'space-y-6 lg:self-start' : 'lg:sticky lg:top-24 lg:self-start'}>
             <EventSummary event={event} selectedTicket={role === 'attendee' ? selectedTicket : null} />
+            {venueLayout && <VenueLayoutCard src={venueLayout.src} title={venueLayout.title} />}
           </aside>
 
           {/* Form */}
@@ -513,10 +546,34 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                     </div>
                     <Field label="Email" name="email" type="email" icon="mail" autoComplete="email" inputMode="email" placeholder="you@example.com" hint="Your ticket and QR code are sent here." required value={formData.email} onChange={update('email')} error={fieldErrors.email} />
                     <Field label="Phone" name="phone" type="tel" icon="call" autoComplete="tel" inputMode="tel" placeholder="98765 43210" required value={formData.phone} onChange={update('phone')} error={fieldErrors.phone} />
+                    {phoneOtpRequired && (
+                      <PhoneVerification
+                        phone={formData.phone.trim()}
+                        verified={phoneVerified}
+                        onVerified={(token) => setPhoneProof({ phone: formData.phone.trim(), token })}
+                      />
+                    )}
+                    {whatsappEnabled && (
+                      <label className="-mt-2 flex cursor-pointer items-start gap-2.5 text-[14px] text-on-surface">
+                        <input
+                          type="checkbox"
+                          name="whatsapp_opt_in"
+                          checked={whatsappOptIn}
+                          onChange={(e) => setWhatsappOptIn(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                        />
+                        <span>
+                          Also send my ticket on WhatsApp
+                          <span className="block text-[12px] text-on-surface-variant">To this number. Include the country code if it isn&rsquo;t an Indian number.</span>
+                        </span>
+                      </label>
+                    )}
+                    {!isConcert && (
                     <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                       <Field label="Organization" name="organization" icon="apartment" autoComplete="organization" optional value={formData.organization} onChange={update('organization')} error={fieldErrors.organization} />
                       <Field label="Job title" name="job_title" icon="work" autoComplete="organization-title" optional value={formData.job_title} onChange={update('job_title')} error={fieldErrors.job_title} />
                     </div>
+                    )}
                   </fieldset>
 
                   {isWalkathon && (
@@ -598,6 +655,11 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                         </>
                       ) : isPaidSelected && !paymentsEnabled ? (
                         'Online payment not available'
+                      ) : needsPhoneVerification ? (
+                        <>
+                          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">sms</span>
+                          Verify your mobile number to continue
+                        </>
                       ) : isTicketUnavailable ? (
                         selectedTicket?.status === 'scheduled' ? 'Ticket sales not open yet' : 'This ticket is unavailable'
                       ) : (
@@ -718,6 +780,28 @@ function EventSummary({ event, selectedTicket }: { event: any; selectedTicket: P
   );
 }
 
+/** The venue's seating / entry plan, so buyers can see where each tier sits before they pick one. */
+function VenueLayoutCard({ src, title }: { src: string; title: string }) {
+  return (
+    <figure className="overflow-hidden rounded-[var(--website-card-radius,16px)] border border-outline-variant/70 bg-surface">
+      <figcaption className="flex items-center justify-between gap-3 px-6 py-4 sm:px-7">
+        <span className="flex items-center gap-2 text-[14px] font-semibold text-on-surface">
+          <span className="material-symbols-outlined text-[19px] text-primary" aria-hidden="true">event_seat</span>
+          {title}
+        </span>
+        <a href={src} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 text-[13px] font-semibold text-primary hover:underline">
+          <span className="material-symbols-outlined text-[17px]" aria-hidden="true">zoom_in</span>
+          Full size
+        </a>
+      </figcaption>
+      <a href={src} target="_blank" rel="noopener noreferrer" className="block bg-white p-3">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={src} alt={title} loading="lazy" className="mx-auto h-auto w-full object-contain" />
+      </a>
+    </figure>
+  );
+}
+
 function StepLegend({ number, title, aside }: { number: number; title: string; aside?: string }) {
   return (
     <legend className="flex w-full items-center gap-3 pb-1">
@@ -745,6 +829,137 @@ function StatusChip({ tone, children }: { tone: 'success' | 'danger' | 'neutral'
 
 const INPUT_CLASS =
   'h-12 w-full rounded-[10px] border border-outline-variant bg-surface text-[15px] text-on-surface placeholder:text-on-surface-variant/55 outline-none transition-[border-color,box-shadow] hover:border-on-surface-variant/40 focus:border-primary focus:shadow-[0_0_0_4px_color-mix(in_srgb,var(--color-primary)_14%,transparent)] aria-[invalid=true]:border-red-500 aria-[invalid=true]:focus:shadow-[0_0_0_4px_rgba(239,68,68,0.15)]';
+
+/**
+ * Verifies the buyer's mobile number: a 6-digit code goes to it on WhatsApp, and the server's proof
+ * that it matched is handed up for the booking. Changing the number means verifying it again.
+ */
+function PhoneVerification({ phone, verified, onVerified }: { phone: string; verified: boolean; onVerified: (token: string) => void }) {
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState<'send' | 'verify' | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const digits = phone.replace(/\D/g, '');
+  const codeSent = sentTo !== null && sentTo === phone;
+
+  const send = async () => {
+    setBusy('send');
+    setMessage(null);
+    try {
+      const res = await fetch('/api/whatsapp/otp/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setMessage(data.error || 'Could not send the code. Please try again.');
+        if (data.retryInSeconds) setCooldown(data.retryInSeconds);
+        return;
+      }
+      setSentTo(phone);
+      setCode('');
+      setCooldown(data.resendInSeconds || 45);
+    } catch {
+      setMessage('Could not send the code. Check your connection and try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const verify = async () => {
+    setBusy('verify');
+    setMessage(null);
+    try {
+      const res = await fetch('/api/whatsapp/otp/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, code }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.verificationToken) {
+        setMessage(data.error || 'That code did not work. Please try again.');
+        return;
+      }
+      onVerified(data.verificationToken);
+    } catch {
+      setMessage('Could not check the code. Check your connection and try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (verified) {
+    return (
+      <p className="-mt-2 flex items-center gap-1.5 text-[13px] font-semibold text-emerald-500">
+        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">verified</span>
+        Mobile number verified
+      </p>
+    );
+  }
+
+  return (
+    <div className="-mt-2 space-y-3 rounded-xl border border-outline-variant/70 bg-on-surface/[0.03] p-4">
+      {!codeSent ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[13px] text-on-surface-variant">We&rsquo;ll send a 6-digit code to this number on WhatsApp to verify it.</p>
+          <button
+            type="button"
+            onClick={send}
+            disabled={digits.length < 10 || busy !== null || cooldown > 0}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span className={`material-symbols-outlined text-[18px] ${busy === 'send' ? 'animate-spin' : ''}`} aria-hidden="true">{busy === 'send' ? 'progress_activity' : 'sms'}</span>
+            {busy === 'send' ? 'Sending…' : cooldown > 0 ? `Send code in ${cooldown}s` : 'Send code on WhatsApp'}
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-[13px] text-on-surface-variant">
+            Enter the code we sent on WhatsApp to <strong className="font-semibold text-on-surface">{phone}</strong>.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              aria-label="Verification code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (code.length === 6 && busy === null) verify();
+                }
+              }}
+              placeholder="000000"
+              className={`${INPUT_CLASS} w-40 px-4 text-center font-mono tracking-[0.4em]`}
+            />
+            <button
+              type="button"
+              onClick={verify}
+              disabled={code.length !== 6 || busy !== null}
+              className="inline-flex h-12 items-center gap-1.5 rounded-lg bg-primary px-5 text-[14px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {busy === 'verify' ? 'Checking…' : 'Verify'}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={send}
+            disabled={busy !== null || cooldown > 0}
+            className="text-[13px] font-semibold text-primary hover:underline disabled:cursor-not-allowed disabled:text-on-surface-variant disabled:no-underline"
+          >
+            {cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend code'}
+          </button>
+        </div>
+      )}
+      {message && (
+        <p role="alert" className="text-[13px] font-medium text-red-500">{message}</p>
+      )}
+    </div>
+  );
+}
 
 function FieldLabel({ htmlFor, label, required, optional }: { htmlFor: string; label: string; required?: boolean; optional?: boolean }) {
   return (

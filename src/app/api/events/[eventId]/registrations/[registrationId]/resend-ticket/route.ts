@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { qrCredentialsService } from '@/services/qrCredentials';
+import { sendTicketWhatsApp } from '@/services/whatsappTickets.server';
 
 export async function POST(
   request: NextRequest,
@@ -75,6 +77,7 @@ export async function POST(
         id,
         registration_number,
         status,
+        metadata,
         event_people (
           people (
             first_name,
@@ -107,7 +110,7 @@ export async function POST(
     // 3. Find the existing active QR credential
     const { data: credential, error: credError } = await adminClient
       .from('qr_credentials')
-      .select('id')
+      .select('id, credential_token_hash')
       .eq('event_id', eventId)
       .eq('registration_id', registrationId)
       .eq('status', 'active')
@@ -159,7 +162,28 @@ export async function POST(
       return NextResponse.json({ error: 'Failed to enqueue resend job' }, { status: 500 });
     }
 
-    return NextResponse.json({ success: true, message: 'Ticket resend initiated successfully.' });
+    // Attendees who asked for their ticket on WhatsApp get it there again too.
+    let whatsapp: 'sent' | 'failed' | 'skipped' = 'skipped';
+    if ((registration.metadata as { whatsapp_opt_in?: boolean } | null)?.whatsapp_opt_in) {
+      try {
+        const qrToken = qrCredentialsService.recoverRawToken(credential.id, credential.credential_token_hash);
+        const outcome = await sendTicketWhatsApp({ eventId, registrationId, qrToken });
+        whatsapp = outcome === 'sent' ? 'sent' : outcome === 'not_configured' ? 'skipped' : 'failed';
+      } catch {
+        whatsapp = 'failed';
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      whatsapp,
+      message:
+        whatsapp === 'sent'
+          ? 'Ticket resent by email and WhatsApp.'
+          : whatsapp === 'failed'
+            ? 'Ticket resent by email. It could not be sent on WhatsApp.'
+            : 'Ticket resend initiated successfully.',
+    });
   } catch (error: any) {
     console.error('Error in resend ticket:', error?.message || error);
     return NextResponse.json(

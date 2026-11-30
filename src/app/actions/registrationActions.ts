@@ -1,6 +1,7 @@
 "use server";
 
 import { completeTicketRegistration, type RegistrationActionResult, type TicketPersonData } from '@/services/bookings/ticketBooking.server';
+import { isPhoneVerified, phoneOtpEnabled } from '@/services/phoneOtp.server';
 
 export type { RegistrationActionResult } from '@/services/bookings/ticketBooking.server';
 
@@ -10,7 +11,13 @@ export type { RegistrationActionResult } from '@/services/bookings/ticketBooking
  */
 export async function submitRegistrationServerAction(
   eventId: string,
-  personData: TicketPersonData,
+  personData: TicketPersonData & { phone_verification?: string },
 ): Promise<RegistrationActionResult> {
-  return completeTicketRegistration(eventId, personData);
+  const { phone_verification: phoneVerification, ...person } = personData;
+  // Free tickets: the mobile number must have been verified on WhatsApp. Paid tickets were checked
+  // before payment (the Razorpay order), so a code expiring mid-payment never strands a paid buyer.
+  if (phoneOtpEnabled() && !person.payment_order_id && !isPhoneVerified(person.phone, phoneVerification)) {
+    return { ok: false, error: 'Verify your mobile number with the WhatsApp code first.' };
+  }
+  return completeTicketRegistration(eventId, person);
 }

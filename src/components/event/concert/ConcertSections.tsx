@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ticketService, formatPaiseToINR } from '@/services/ticketService';
 import type { PublicTicketAvailability } from '@/types';
+import { VenueLayout } from '../VenueLayout';
 
 /*
  * The Concert template: a gig poster hero, show details, the story of the show, a ticket wall
@@ -567,6 +568,7 @@ export function ConcertVenue({ event, section }: SectionProps) {
             )}
           </div>
         </div>
+        <VenueLayout src={c.layoutImage} title={c.layoutTitle} />
       </div>
     </section>
   );
