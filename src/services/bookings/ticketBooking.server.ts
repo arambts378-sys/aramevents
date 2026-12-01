@@ -10,6 +10,8 @@ import { issueInvoice } from '@/lib/payments/invoices.server';
 import { sendTicketEmail } from '@/services/purchaseEmails.server';
 import { isWhatsAppOptIn, sendTicketWhatsApp } from '@/services/whatsappTickets.server';
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
+import { bookSeats, loadSeatMap, seatsForOrder } from '@/services/seating.server';
+import { seatKeysFrom } from '@/lib/seating/seatMap';
 
 export type RegistrationActionResult =
   | {
@@ -24,6 +26,8 @@ export type RegistrationActionResult =
       whatsappSent: boolean;
       /** Private link to the invoice, for paid tickets */
       invoiceUrl?: string | null;
+      /** Every ticket booked: one per seat with reserved seating, otherwise just the one */
+      tickets?: { registration_id: string; registration_number: string; qrToken?: string; seatLabel?: string }[];
     }
   | {
       ok: false;
@@ -50,6 +54,10 @@ export type TicketPersonData = {
   emergency_contact_phone?: string;
   /** Ticked "Also send my ticket on WhatsApp" (true from the form, 'yes' from a saved checkout) */
   whatsapp_opt_in?: boolean | string;
+  /** Reserved seating: the seats picked (array from the form, comma-separated from a saved checkout) */
+  seat_keys?: string[] | string;
+  /** The buyer's seat hold, from the seat picker */
+  seat_hold_token?: string;
 };
 
 /**
@@ -73,33 +81,59 @@ async function registrationForOrder(orderId: string, email: string) {
   return reg ? { success: true, registration_id: reg.id as string, registration_number: reg.registration_number as string } : null;
 }
 
+/** One booked ticket: a registration with its own ticket ID (and seat, with reserved seating). */
+interface BookedTicket {
+  registration_id: string;
+  registration_number: string;
+  seat_label?: string;
+}
+
 /**
  * Registers an attendee: the public form (through its server action) and the Razorpay webhook,
  * when a buyer paid but closed the page before the registration was sent. Returns errors instead
  * of throwing them: in production Next.js replaces thrown server action messages with a generic
  * one, and attendees need the real reason (sold out, already registered, refund status...).
+ *
+ * With reserved seating (`seat_keys`), every seat is its own registration, ticket ID and QR code.
  */
 export async function completeTicketRegistration(
   eventId: string,
   personData: TicketPersonData,
 ): Promise<RegistrationActionResult> {
-  let result: { success: boolean; registration_id: string; registration_number: string };
+  const seatKeys = seatKeysFrom(personData.seat_keys);
+  const { seat_keys: _seatKeys, seat_hold_token: holdToken, ...person } = personData;
+  void _seatKeys;
+
+  const bookedBefore = async (): Promise<BookedTicket[] | null> => {
+    if (!person.payment_order_id) return null;
+    if (seatKeys.length) return seatsForOrder(eventId, person.payment_order_id, person.email);
+    const one = await registrationForOrder(person.payment_order_id, person.email);
+    return one ? [one] : null;
+  };
+
+  let bookings: BookedTicket[];
   // Set when this paid order was already booked (by the webhook or an earlier attempt).
   let alreadyBooked = false;
   try {
-    const existing = personData.payment_order_id ? await registrationForOrder(personData.payment_order_id, personData.email) : null;
+    const existing = await bookedBefore();
     if (existing) {
-      result = existing;
+      bookings = existing;
       alreadyBooked = true;
+    } else if (seatKeys.length) {
+      // 1. Book the seats (one registration per seat, in one transaction)
+      bookings = await bookSeats(eventId, { ...person, quantity: seatKeys.length }, seatKeys, holdToken || '');
     } else {
+      // A tier on the seat map is only sold with a seat.
+      const seatMap = person.ticket_type_id ? await loadSeatMap(eventId) : null;
+      if (seatMap?.sections.some((s) => s.ticketTypeId === person.ticket_type_id)) throw new Error('Choose your seats first.');
       // 1. Submit Registration (creates records + initial jobs in DB)
-      result = await registrationsService.submitPublicRegistration(eventId, personData);
+      const result = await registrationsService.submitPublicRegistration(eventId, person);
       if (!result?.success || !result.registration_id) throw new Error('Registration failed');
+      bookings = [result];
     }
   } catch (error) {
     // Lost a race with the other finisher of this order: that one booked it, so this is a success.
-    const raced = personData.payment_order_id ? await registrationForOrder(personData.payment_order_id, personData.email) : null;
-    if (raced) return completeTicketRegistration(eventId, personData);
+    if (await bookedBefore()) return completeTicketRegistration(eventId, personData);
 
     await recordPlatformActivity({
       workspaceId: await resolveActivityWorkspace(eventId),
@@ -113,15 +147,76 @@ export async function completeTicketRegistration(
     const message = (error as Error)?.message || 'Registration failed. Please try again.';
 
     // The attendee already paid but did not get a ticket: give the money back.
-    if (personData.payment_order_id) {
-      const payment = await refundUnusedTicketPayment(personData.payment_order_id, message);
+    if (person.payment_order_id) {
+      const payment = await refundUnusedTicketPayment(person.payment_order_id, message);
       return { ok: false, error: message, payment };
     }
     return { ok: false, error: message };
   }
 
-  // 2. Generate the QR credential. The registration is already saved, so a failure here
-  //    is reported to the attendee without undoing (or refunding) the booking.
+  // 2. Invoice for a paid order: one invoice, whatever the number of seats.
+  let invoiceUrl: string | null = null;
+  if (person.payment_order_id) {
+    const supabase = createAdminClient();
+    // The booking is done: the saved checkout details are no longer needed.
+    await supabase.from('ticket_payments').update({ checkout_payload: null }).eq('razorpay_order_id', person.payment_order_id);
+    const { data: ticket } = person.ticket_type_id
+      ? await supabase.from('event_ticket_types').select('name').eq('id', person.ticket_type_id).maybeSingle()
+      : { data: null };
+    const { data: ev } = await supabase.from('events').select('name').eq('id', eventId).maybeSingle();
+    const what = bookings.some((b) => b.seat_label)
+      ? `${bookings.length} × ${ticket?.name ?? 'Ticket'} — ${ev?.name ?? 'Event'} (${bookings.map((b) => b.seat_label?.replace(/^[^·]*·\s*/, '') ?? b.registration_number).join(', ')})`
+      : `${ticket?.name ?? 'Ticket'} — ${ev?.name ?? 'Event'} (${bookings[0].registration_number})`;
+    invoiceUrl = await issueInvoice({
+      source: 'ticket',
+      orderId: person.payment_order_id,
+      description: what,
+      buyer: {
+        name: `${person.first_name} ${person.last_name ?? ''}`.trim(),
+        email: person.email,
+        phone: person.phone,
+        organization: person.organization,
+      },
+      registrationId: bookings[0].registration_id,
+    });
+  }
+
+  // 3. QR code, email and WhatsApp for every ticket
+  const delivered = [];
+  for (const booking of bookings) {
+    delivered.push({ booking, ...(await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl })) });
+  }
+  const first = delivered[0];
+
+  return {
+    ok: true,
+    registration_id: first.booking.registration_id,
+    registration_number: first.booking.registration_number,
+    qrToken: first.qrToken,
+    emailQueued: delivered.some((d) => d.emailQueued),
+    emailDeliveryFailed: delivered.some((d) => d.emailDeliveryFailed),
+    whatsappSent: delivered.length > 0 && delivered.every((d) => d.whatsappSent),
+    invoiceUrl,
+    tickets: delivered.map((d) => ({
+      registration_id: d.booking.registration_id,
+      registration_number: d.booking.registration_number,
+      qrToken: d.qrToken,
+      seatLabel: d.booking.seat_label,
+    })),
+  };
+}
+
+/** The QR code, ticket email and WhatsApp ticket for one booked registration. */
+async function deliverTicket(
+  eventId: string,
+  personData: Omit<TicketPersonData, 'seat_keys' | 'seat_hold_token'>,
+  result: BookedTicket,
+  options: { alreadyBooked: boolean; invoiceUrl: string | null },
+) {
+  const { alreadyBooked, invoiceUrl } = options;
+
+  // Generate the QR credential. The registration is already saved, so a failure here
+  // is reported to the attendee without undoing (or refunding) the booking.
   let qrToken: string | undefined;
   try {
     let credential = await qrCredentialsService.getQrCredential(result.registration_id);
@@ -145,31 +240,7 @@ export async function completeTicketRegistration(
     });
   }
 
-  // 2b. Invoice for a paid ticket
-  let invoiceUrl: string | null = null;
-  if (personData.payment_order_id) {
-    const supabase = createAdminClient();
-    // The booking is done: the saved checkout details are no longer needed.
-    await supabase.from('ticket_payments').update({ checkout_payload: null }).eq('razorpay_order_id', personData.payment_order_id);
-    const { data: ticket } = personData.ticket_type_id
-      ? await supabase.from('event_ticket_types').select('name').eq('id', personData.ticket_type_id).maybeSingle()
-      : { data: null };
-    const { data: ev } = await supabase.from('events').select('name').eq('id', eventId).maybeSingle();
-    invoiceUrl = await issueInvoice({
-      source: 'ticket',
-      orderId: personData.payment_order_id,
-      description: `${ticket?.name ?? 'Ticket'} — ${ev?.name ?? 'Event'} (${result.registration_number})`,
-      buyer: {
-        name: `${personData.first_name} ${personData.last_name ?? ''}`.trim(),
-        email: personData.email,
-        phone: personData.phone,
-        organization: personData.organization,
-      },
-      registrationId: result.registration_id,
-    });
-  }
-
-  // 3. Queue Email Delivery if enabled
+  // Ticket email
   let emailDeliveryFailed = false;
   let emailQueued = false;
   try {
@@ -239,7 +310,7 @@ export async function completeTicketRegistration(
     emailDeliveryFailed = true;
   }
 
-  // 4. Ticket on WhatsApp, when the attendee asked for it
+  // Ticket on WhatsApp, when the attendee asked for it
   let whatsappSent = false;
   if (isWhatsAppOptIn(personData.whatsapp_opt_in)) {
     const supabase = createAdminClient();
@@ -271,14 +342,5 @@ export async function completeTicketRegistration(
     }
   }
 
-  return {
-    ok: true,
-    registration_id: result.registration_id,
-    registration_number: result.registration_number,
-    qrToken,
-    emailQueued,
-    emailDeliveryFailed,
-    whatsappSent,
-    invoiceUrl,
-  };
+  return { qrToken, emailQueued, emailDeliveryFailed, whatsappSent };
 }

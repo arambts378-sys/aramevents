@@ -4,6 +4,8 @@ import { isPublicRegistrationEnabled } from '@/lib/security/publicRegistration';
 import { razorpayClient, razorpayKeys } from '@/lib/payments/razorpay';
 import { ticketCheckoutPayload } from '@/lib/payments/checkoutPayload';
 import { isPhoneVerified, phoneOtpEnabled } from '@/services/phoneOtp.server';
+import { holdSeats, loadSeatMap, SEAT_PAYMENT_HOLD_MINUTES } from '@/services/seating.server';
+import { seatKeysFrom } from '@/lib/seating/seatMap';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -19,7 +21,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Online payment is not set up for this site yet.' }, { status: 503 });
   }
 
-  let body: { eventId?: string; ticketTypeId?: string; email?: string; name?: string; phone?: string; checkout?: unknown; phoneVerification?: string };
+  let body: { eventId?: string; ticketTypeId?: string; email?: string; name?: string; phone?: string; checkout?: unknown; phoneVerification?: string; seatKeys?: unknown; holdToken?: string };
   try {
     body = await request.json();
   } catch {
@@ -71,8 +73,29 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: ticket.status === 'sold_out' ? 'This ticket is sold out.' : 'This ticket is not on sale right now.' }, { status: 409 });
   }
 
-  // Do not take money from someone who is already registered.
-  const { data: person } = await db.from('people').select('id').eq('workspace_id', event.workspace_id).ilike('email', email).maybeSingle();
+  // Reserved seating: the buyer pays for each seat they picked, and the seats stay theirs while they pay.
+  let seatKeys: string[] = [];
+  const seatMap = await loadSeatMap(event.id);
+  if (seatMap?.sections.some((s) => s.ticketTypeId === ticket.id)) {
+    seatKeys = seatKeysFrom(body.seatKeys);
+    if (!seatKeys.length) return NextResponse.json({ error: 'Choose your seats first.' }, { status: 400 });
+    const hold = await holdSeats({
+      eventId: event.id,
+      ticketTypeId: ticket.id,
+      seatKeys,
+      holdToken: body.holdToken,
+      minutes: SEAT_PAYMENT_HOLD_MINUTES,
+    });
+    if (!hold.ok) return NextResponse.json({ error: hold.error, seatsTaken: hold.taken ?? false }, { status: hold.taken ? 409 : 400 });
+  }
+  const quantity = Math.max(1, seatKeys.length);
+  const amount = ticket.price_amount * quantity;
+
+  // Do not take money from someone who is already registered. With reserved seating a buyer can book
+  // again (more seats, another order), so the check only applies to tickets without seats.
+  const { data: person } = seatKeys.length
+    ? { data: null }
+    : await db.from('people').select('id').eq('workspace_id', event.workspace_id).ilike('email', email).maybeSingle();
   if (person) {
     const { count } = await db
       .from('registrations')
@@ -85,21 +108,25 @@ export async function POST(request: Request) {
 
   try {
     const order = await razorpay.orders.create({
-      amount: ticket.price_amount, // paise
+      amount, // paise
       currency: ticket.currency || 'INR',
       receipt: `t_${Date.now().toString(36)}`,
-      notes: { event_id: event.id, ticket_type_id: ticket.id, email },
+      notes: { event_id: event.id, ticket_type_id: ticket.id, email, ...(seatKeys.length ? { seats: String(seatKeys.length) } : {}) },
     });
 
     const { error } = await db.from('ticket_payments').insert({
       event_id: event.id,
       ticket_type_id: ticket.id,
       email,
-      amount: ticket.price_amount,
+      amount,
       currency: ticket.currency || 'INR',
       razorpay_order_id: order.id,
       // Lets the webhook finish the registration if the buyer closes the page after paying.
-      checkout_payload: { ...ticketCheckoutPayload(body.checkout), email },
+      checkout_payload: {
+        ...ticketCheckoutPayload(body.checkout),
+        email,
+        ...(seatKeys.length ? { seat_keys: seatKeys.join(','), seat_hold_token: String(body.holdToken) } : {}),
+      },
     });
     if (error) {
       console.error('[razorpay] could not record order', { code: error.code });
@@ -109,7 +136,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       keyId: keys.keyId,
       orderId: order.id,
-      amount: ticket.price_amount,
+      amount,
       currency: ticket.currency || 'INR',
       eventName: event.name,
       ticketName: ticket.name,

@@ -113,6 +113,9 @@ async function handlePaidOrder(orderId: string, payment: PaymentEntity) {
       ticket_type_id: (row as { ticket_type_id?: string }).ticket_type_id,
       quantity: 1,
       payment_order_id: orderId,
+      // Reserved seating: the seats the buyer picked before paying
+      seat_keys: saved.seat_keys,
+      seat_hold_token: saved.seat_hold_token,
     });
     return result.ok ? 'ticket_booked' : `ticket_not_booked_${result.payment ?? 'not_refunded'}`;
   }

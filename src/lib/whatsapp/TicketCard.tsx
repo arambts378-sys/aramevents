@@ -21,6 +21,8 @@ export interface TicketCardData {
   time: string;
   venue: string;
   ticketName: string | null;
+  /** Reserved seating: "Row C · Seat 12" */
+  seat?: string | null;
   /** Walkathon / race category, e.g. "5K Run" */
   category: string | null;
   /** Amount paid, formatted (₹499). Null for free and pay-at-venue tickets. */
@@ -139,6 +141,11 @@ export function TicketCard({ data }: { data: TicketCardData }) {
             {data.ticketName ? (
               <div style={{ display: 'flex', marginTop: compact ? 18 : 26 }}>
                 <Detail label="TICKET" value={data.ticketName} />
+              </div>
+            ) : null}
+            {data.seat ? (
+              <div style={{ display: 'flex', marginTop: compact ? 18 : 26 }}>
+                <Detail label="SEAT" value={data.seat} />
               </div>
             ) : null}
             {data.category ? (

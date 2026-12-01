@@ -7,6 +7,7 @@ import { resolveWebsiteTheme, websiteThemeTokens } from '@/lib/events/websiteThe
 import { razorpayStatus } from '@/lib/payments/razorpay';
 import { whatsappTicketsEnabled } from '@/services/whatsappTickets.server';
 import { phoneOtpEnabled } from '@/services/phoneOtp.server';
+import { seatMapForTickets } from '@/lib/seating/seatMap';
 
 export default async function PublicRegistrationPage({
   params,
@@ -140,6 +141,11 @@ export default async function PublicRegistrationPage({
   const layoutTitle = typeof venueContent?.layoutTitle === 'string' ? venueContent.layoutTitle.trim() : '';
   const venueLayout = layoutSrc ? { src: layoutSrc, title: layoutTitle || 'Venue layout' } : null;
 
+  // Reserved seating: a seat map whose tiers match the event's tickets. Read on its own, so the
+  // page still works where the seat_map column does not exist yet.
+  const { data: seatRow } = await supabase.from('events').select('seat_map').eq('id', event.id).maybeSingle();
+  const seatMap = seatMapForTickets((seatRow as { seat_map?: unknown } | null)?.seat_map, tickets.map((t: { id: string }) => t.id));
+
   return (
     <PublicRegistrationClient
       themeStyle={themeStyle}
@@ -156,6 +162,7 @@ export default async function PublicRegistrationPage({
       initialTicketId={typeof ticket === 'string' ? ticket : undefined}
       venueLayout={venueLayout}
       phoneOtpRequired={phoneOtpEnabled()}
+      seatMap={seatMap}
       isConcert={/concert/i.test(event.type || '') || (websiteConfig as { templateId?: string } | null)?.templateId === 'concert'}
     />
   );

@@ -89,16 +89,19 @@ export interface TicketEmailData {
   venue: string | null;
   registrationNumber: string;
   ticketName: string | null;
+  /** Reserved seating: "Row C · Seat 12" */
+  seat?: string | null;
   /** True when a QR image is attached (cid:ticket-qr) */
   hasQr: boolean;
   invoice: { number: string; total: string; url: string } | null;
 }
 
 export function buildTicketEmail(d: TicketEmailData) {
-  const subject = `Your ticket for ${d.eventName}${d.invoice ? ' and invoice' : ''}`;
+  const subject = `Your ticket for ${d.eventName}${d.seat ? ` (${d.seat})` : ''}${d.invoice ? ' and invoice' : ''}`;
   const details = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
     ${row('Attendee', esc(d.attendeeName))}
     ${d.ticketName ? row('Ticket', esc(d.ticketName)) : ''}
+    ${d.seat ? row('Seat', `<strong>${esc(d.seat)}</strong>`) : ''}
     ${row('Registration no.', `<span style="font-family:monospace">${esc(d.registrationNumber)}</span>`)}
     ${row('When', esc(d.when))}
     ${d.venue ? row('Where', esc(d.venue)) : ''}
@@ -135,6 +138,7 @@ export function buildTicketEmail(d: TicketEmailData) {
     '',
     `Attendee: ${d.attendeeName}`,
     d.ticketName ? `Ticket: ${d.ticketName}` : null,
+    d.seat ? `Seat: ${d.seat}` : null,
     `Registration no.: ${d.registrationNumber}`,
     `When: ${d.when}`,
     d.venue ? `Where: ${d.venue}` : null,
@@ -185,7 +189,7 @@ export async function sendTicketEmail(input: {
       ? (await QRCode.toDataURL(input.qrToken, { errorCorrectionLevel: 'H', margin: 1, width: 400 })).replace(/^data:image\/png;base64,/, '')
       : null;
 
-    const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string };
+    const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_row?: string; seat_number?: number };
     const mail = buildTicketEmail({
       to: person.email,
       firstName: person.first_name || 'there',
@@ -195,6 +199,7 @@ export async function sendTicketEmail(input: {
       venue: event.location,
       registrationNumber: reg.registration_number,
       ticketName: metadata.ticket_type_name ?? null,
+      seat: metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null,
       hasQr: Boolean(qrPng),
       invoice,
     });

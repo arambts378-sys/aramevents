@@ -115,7 +115,7 @@ export async function GET(req: NextRequest) {
     loadFonts(),
     loadPoster(eventCoverImage(event.flyer_url, event.website)),
   ]);
-  const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string };
+  const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_row?: string; seat_number?: number };
   const price = Number(ticketType?.price_amount) || 0;
 
   return new ImageResponse(
@@ -127,6 +127,7 @@ export async function GET(req: NextRequest) {
           time: formatTime(event.start_time, event.end_time),
           venue: (event.location || 'To be announced').replace(/\s+/g, ' ').trim(),
           ticketName: metadata.ticket_type_name ?? ticketType?.name ?? null,
+          seat: metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null,
           category: category?.name ?? null,
           pricePaid: price > 0 ? formatPaiseToINR(price) : null,
           registrationNumber: reg.registration_number,
