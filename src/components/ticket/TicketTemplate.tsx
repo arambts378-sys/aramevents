@@ -329,6 +329,79 @@ function drawTicket(t: DrawTicketInput): HTMLCanvasElement {
   return canvas;
 }
 
+/** The text on a ticket, shared by the on-screen ticket, "Download ticket" and "Download all". */
+function ticketLabels(data: TicketData) {
+  const { event, registration, distanceCategory } = data;
+  const isWalkathon = event?.type === 'Walkathon';
+  // Registration pages pass the event row (start_date, start_time, location); older callers passed date/venue.
+  const startDate = event?.start_date || event?.startDate || event?.date;
+  const endDate = event?.end_date || event?.endDate;
+  const dateLabel = formatDate(startDate) || 'Date to be announced';
+  const endLabel = endDate && endDate !== startDate ? formatDate(endDate) : '';
+  const timeLabel = [formatTime(event?.start_time || event?.startTime), formatTime(event?.end_time || event?.endTime)].filter(Boolean).join(' – ');
+  const venue =
+    cleanLocation(event?.location || event?.venue) || (event?.format === 'Virtual' ? 'Online' : 'Venue to be announced');
+  const startObj = startDate ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(startDate) ? `${startDate}T00:00:00` : startDate) : null;
+  const validStart = startObj && !Number.isNaN(startObj.getTime());
+  const monthShort = validStart ? startObj!.toLocaleDateString('en-IN', { month: 'short' }) : 'TBA';
+  const dayNum = validStart ? String(startObj!.getDate()) : '–';
+  const registrationNumber: string = registration?.registrationNumber || registration?.registration_number || 'PENDING';
+  const distance = isWalkathon && distanceCategory?.name ? String(distanceCategory.name) : '';
+  return { isWalkathon, dateLabel, endLabel, timeLabel, venue, monthShort, dayNum, registrationNumber, distance };
+}
+
+function drawInput(
+  data: TicketData,
+  look: { brand: string; notch: string; fontFamily: string; qr: HTMLImageElement },
+): DrawTicketInput {
+  const { event, attendee, ticketName } = data;
+  const l = ticketLabels(data);
+  return {
+    fontFamily: look.fontFamily,
+    brand: look.brand,
+    notch: look.notch,
+    type: event?.type || 'Event',
+    ticketName: ticketName || '',
+    eventName: event?.name || 'Event ticket',
+    dateLine: l.endLabel ? `${l.dateLabel} – ${l.endLabel}` : l.dateLabel,
+    timeLine: l.timeLabel ? `${l.timeLabel}${event?.timezone === 'Asia/Kolkata' ? ' IST' : ''}` : 'Time to be announced',
+    venue: l.venue,
+    monthShort: l.monthShort,
+    dayNum: l.dayNum,
+    distance: l.distance,
+    qr: look.qr,
+    registrationNumber: l.registrationNumber,
+    email: attendee?.email || '',
+  };
+}
+
+/**
+ * A ticket as PNG bytes, drawn exactly like its "Download ticket" image. Used by "Download all
+ * tickets" to put every ticket of a booking into one ZIP.
+ */
+export async function renderTicketPng(
+  data: TicketData,
+  options: { accent?: string; backdrop?: string; fontFamily?: string } = {},
+): Promise<{ name: string; bytes: Uint8Array }> {
+  if (!data.rawToken) throw new Error('This ticket has no QR code yet.');
+  const brand = isHex(options.accent) ? options.accent!.trim() : '#5A3DE0';
+  const notch = isHex(options.backdrop) ? options.backdrop! : '#F5F4F7';
+  const qrUrl = await QRCodeLib.toDataURL(data.rawToken, { width: 280, margin: 0, errorCorrectionLevel: 'H', color: { dark: INK, light: '#FFFFFF' } });
+  const qr = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('QR image failed to load'));
+    img.src = qrUrl;
+  });
+  await document.fonts.ready;
+  const canvas = drawTicket(drawInput(data, { brand, notch, fontFamily: options.fontFamily || getComputedStyle(document.body).fontFamily || 'sans-serif', qr }));
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('Ticket image generation failed.');
+  const label = (data.ticketName || '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const number = ticketLabels(data).registrationNumber;
+  return { name: `Ticket-${label ? `${label}-` : ''}${number}.png`, bytes: new Uint8Array(await blob.arrayBuffer()) };
+}
+
 export function TicketTemplate({ data, className = '', accent, backdrop = '#F5F4F7' }: TicketTemplateProps) {
   const ticketRef = useRef<HTMLDivElement>(null);
   const qrImgRef = useRef<HTMLImageElement | null>(null);
@@ -337,7 +410,7 @@ export function TicketTemplate({ data, className = '', accent, backdrop = '#F5F4
   const [qrLoaded, setQrLoaded] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
-  const { event, attendee, registration, rawToken, distanceCategory, ticketName } = data;
+  const { event, attendee, rawToken, distanceCategory, ticketName } = data;
   const brand = isHex(accent) ? accent!.trim() : '#5A3DE0';
   const notch = isHex(backdrop) ? backdrop : '#F5F4F7';
 
@@ -352,21 +425,7 @@ export function TicketTemplate({ data, className = '', accent, backdrop = '#F5F4
     }
   }, [rawToken]);
 
-  const isWalkathon = event?.type === 'Walkathon';
-
-  // Registration pages pass the event row (start_date, start_time, location); older callers passed date/venue.
-  const startDate = event?.start_date || event?.startDate || event?.date;
-  const endDate = event?.end_date || event?.endDate;
-  const dateLabel = formatDate(startDate) || 'Date to be announced';
-  const endLabel = endDate && endDate !== startDate ? formatDate(endDate) : '';
-  const timeLabel = [formatTime(event?.start_time || event?.startTime), formatTime(event?.end_time || event?.endTime)].filter(Boolean).join(' – ');
-  const venue =
-    cleanLocation(event?.location || event?.venue) || (event?.format === 'Virtual' ? 'Online' : 'Venue to be announced');
-  const startObj = startDate ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(startDate) ? `${startDate}T00:00:00` : startDate) : null;
-  const validStart = startObj && !Number.isNaN(startObj.getTime());
-  const monthShort = validStart ? startObj!.toLocaleDateString('en-IN', { month: 'short' }) : 'TBA';
-  const dayNum = validStart ? String(startObj!.getDate()) : '–';
-  const registrationNumber = registration?.registrationNumber || registration?.registration_number || 'PENDING';
+  const { isWalkathon, dateLabel, endLabel, timeLabel, venue, monthShort, dayNum, registrationNumber } = ticketLabels(data);
 
   const handleDownload = async () => {
     const qrImg = qrImgRef.current;
@@ -377,23 +436,9 @@ export function TicketTemplate({ data, className = '', accent, backdrop = '#F5F4
       await document.fonts.ready;
       // Drawn straight onto a canvas rather than screenshotting the page: page-capture libraries
       // drop the QR image on some phones (iOS Safari, in-app browsers), and a ticket without it is useless.
-      const canvas = drawTicket({
-        fontFamily: getComputedStyle(ticketRef.current).fontFamily || 'sans-serif',
-        brand,
-        notch,
-        type: event?.type || 'Event',
-        ticketName: ticketName || '',
-        eventName: event?.name || 'Event ticket',
-        dateLine: endLabel ? `${dateLabel} – ${endLabel}` : dateLabel,
-        timeLine: timeLabel ? `${timeLabel}${event?.timezone === 'Asia/Kolkata' ? ' IST' : ''}` : 'Time to be announced',
-        venue,
-        monthShort,
-        dayNum,
-        distance: isWalkathon && distanceCategory?.name ? String(distanceCategory.name) : '',
-        qr: qrImg,
-        registrationNumber,
-        email: attendee.email || '',
-      });
+      const canvas = drawTicket(
+        drawInput(data, { brand, notch, fontFamily: getComputedStyle(ticketRef.current).fontFamily || 'sans-serif', qr: qrImg }),
+      );
       const dataUrl = canvas.toDataURL('image/png');
       if (!dataUrl || !dataUrl.startsWith('data:image/')) throw new Error('Ticket image generation failed.');
       const link = document.createElement('a');

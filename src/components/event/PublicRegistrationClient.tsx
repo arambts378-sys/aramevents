@@ -7,7 +7,8 @@ import { EventRegistrationSettings } from '@/types';
 import Link from 'next/link';
 import { FieldError, focusFirstError } from '@/components/ui/FieldError';
 import { FieldErrors, hasErrors, validatePublicRegistration, withoutFieldError } from '@/lib/validation/forms';
-import { TicketTemplate } from '../ticket/TicketTemplate';
+import { TicketTemplate, renderTicketPng } from '../ticket/TicketTemplate';
+import { createZip } from '@/lib/zip';
 import { SeatPicker } from './seating/SeatPicker';
 import { parseSeatKey, rowLabel, type SeatMap } from '@/lib/seating/seatMap';
 import SponsorRequestForm from './SponsorRequestForm';
@@ -87,6 +88,9 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
   const [seatRefresh, setSeatRefresh] = useState(0);
   const [seatNotice, setSeatNotice] = useState<string | null>(null);
   const [holdingSeats, setHoldingSeats] = useState(false);
+  // "Download all tickets" (bookings with more than one ticket)
+  const [zipping, setZipping] = useState(false);
+  const [zipError, setZipError] = useState<string | null>(null);
 
   // Selected Ticket State
   const [selectedTicketId, setSelectedTicketId] = useState<string>(() => {
@@ -406,9 +410,62 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
 
           {successData.tickets && successData.tickets.length > 1 ? (
             <div className="mt-8 w-full space-y-8">
-              <p className="text-[14px] font-semibold text-on-surface print:hidden">
-                {successData.tickets.length} tickets, one per seat. Each person shows their own QR code at the entrance.
-              </p>
+              <div className="space-y-3 rounded-2xl border border-outline-variant/70 bg-surface p-5 text-center print:hidden">
+                <p className="text-[14px] font-semibold text-on-surface">
+                  {successData.tickets.length} tickets, one per seat. Each person shows their own QR code at the entrance.
+                </p>
+                <button
+                  type="button"
+                  disabled={zipping}
+                  onClick={async () => {
+                    const all = successData.tickets ?? [];
+                    setZipping(true);
+                    setZipError(null);
+                    try {
+                      const files = [];
+                      const used = new Set<string>();
+                      for (const t of all) {
+                        if (!t.qrToken) continue;
+                        const file = await renderTicketPng(
+                          { ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName },
+                          { accent, backdrop },
+                        );
+                        let name = file.name;
+                        for (let n = 2; used.has(name); n++) name = file.name.replace(/\.png$/, `-${n}.png`);
+                        used.add(name);
+                        files.push({ ...file, name });
+                      }
+                      if (!files.length) throw new Error('No ticket has a QR code yet.');
+                      const zip = createZip(files);
+                      const url = URL.createObjectURL(new Blob([zip as unknown as BlobPart], { type: 'application/zip' }));
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = `Tickets-${(event?.name || 'event').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}-${files.length}.zip`;
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                      setTimeout(() => URL.revokeObjectURL(url), 30000);
+                      if (files.length < all.length) {
+                        setZipError(`${all.length - files.length} of the tickets had no QR code yet and were left out. Contact the organizer with their ticket numbers.`);
+                      }
+                    } catch (err) {
+                      console.error('Download all tickets failed', err);
+                      setZipError('The tickets could not be bundled. Download them one by one below, or use Print / PDF.');
+                    } finally {
+                      setZipping(false);
+                    }
+                  }}
+                  className="inline-flex h-12 items-center justify-center gap-2 bg-primary px-6 text-[15px] font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+                  style={{ borderRadius: 'var(--website-button-radius, 12px)' }}
+                >
+                  <span className={`material-symbols-outlined text-[20px] ${zipping ? 'animate-spin' : ''}`} aria-hidden="true">
+                    {zipping ? 'progress_activity' : 'folder_zip'}
+                  </span>
+                  {zipping ? 'Preparing your tickets…' : `Download all ${successData.tickets.length} tickets`}
+                </button>
+                <p className="text-[12px] text-on-surface-variant">One .zip file with a ticket image per seat, named by seat. Send each guest their own.</p>
+                {zipError && <p role="alert" className="text-[13px] font-medium text-red-600">{zipError}</p>}
+              </div>
               {successData.tickets.map((t) => (
                 <TicketTemplate
                   key={t.registration_number}

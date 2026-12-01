@@ -118,8 +118,10 @@ export const qrCredentialsService = {
   /**
    * Gets the active QR credential metadata for a registration
    */
-  async getQrCredential(registrationId: string) {
-    const supabase = await createClient();
+  async getQrCredential(registrationId: string, useAdmin: boolean = false) {
+    // useAdmin: server-side booking code, after it has checked who is asking (a ticket buyer is
+    // not signed in, so row security would hide the credential the payment webhook just created).
+    const supabase = useAdmin ? createAdminClient() : await createClient();
     const { data, error } = await supabase
       .from('qr_credentials')
       .select('*')
