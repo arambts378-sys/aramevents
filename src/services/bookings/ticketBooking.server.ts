@@ -7,7 +7,7 @@ import { qrCredentialsService } from '@/services/qrCredentials';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { refundUnusedTicketPayment } from '@/lib/payments/razorpay';
 import { issueInvoice } from '@/lib/payments/invoices.server';
-import { sendTicketEmail } from '@/services/purchaseEmails.server';
+import { sendBookingTicketsEmail, sendTicketEmail } from '@/services/purchaseEmails.server';
 import { isWhatsAppOptIn, sendTicketWhatsApp } from '@/services/whatsappTickets.server';
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
 import { bookSeats, loadSeatMap, seatsForOrder } from '@/services/seating.server';
@@ -181,20 +181,54 @@ export async function completeTicketRegistration(
     });
   }
 
-  // 3. QR code, email and WhatsApp for every ticket
+  // 3. QR code, email and WhatsApp for every ticket. A booking of several tickets gets ONE email
+  //    with all of them (each with its own QR code), sent below, instead of one email per ticket.
+  let combinedEmail = false;
+  if (bookings.length > 1 && !alreadyBooked) {
+    const { data: integration } = await createAdminClient()
+      .from('event_integrations')
+      .select('provider')
+      .eq('event_id', eventId)
+      .eq('provider', 'email')
+      .eq('is_active', true)
+      .maybeSingle();
+    // Same rule as single tickets: Aram's email for paid bookings, or when the event has no email integration.
+    combinedEmail = Boolean(person.payment_order_id) || !integration;
+  }
   const delivered = [];
   for (const booking of bookings) {
-    delivered.push({ booking, ...(await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl })) });
+    delivered.push({ booking, ...(await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl, skipEmail: combinedEmail })) });
   }
   const first = delivered[0];
+
+  let combinedSent = false;
+  if (combinedEmail) {
+    combinedSent = await sendBookingTicketsEmail({
+      eventId,
+      tickets: delivered.map((d) => ({ registrationId: d.booking.registration_id, qrToken: d.qrToken })),
+      invoiceUrl,
+    });
+    if (!combinedSent) {
+      await recordPlatformActivity({
+        workspaceId: await resolveActivityWorkspace(eventId),
+        action: 'integration.delivery_failed',
+        resourceType: 'registration',
+        resourceId: first.booking.registration_id,
+        outcome: 'failure',
+        errorCode: 'EMAIL_DELIVERY_FAILED',
+        correlationId: getActivityCorrelationId(),
+        metadata: { provider: 'email', eventType: 'qr_delivery', tickets: delivered.length },
+      });
+    }
+  }
 
   return {
     ok: true,
     registration_id: first.booking.registration_id,
     registration_number: first.booking.registration_number,
     qrToken: first.qrToken,
-    emailQueued: delivered.some((d) => d.emailQueued),
-    emailDeliveryFailed: delivered.some((d) => d.emailDeliveryFailed),
+    emailQueued: combinedEmail || delivered.some((d) => d.emailQueued),
+    emailDeliveryFailed: combinedEmail ? !combinedSent : delivered.some((d) => d.emailDeliveryFailed),
     whatsappSent: delivered.length > 0 && delivered.every((d) => d.whatsappSent),
     invoiceUrl,
     tickets: delivered.map((d) => ({
@@ -211,9 +245,9 @@ async function deliverTicket(
   eventId: string,
   personData: Omit<TicketPersonData, 'seat_keys' | 'seat_hold_token'>,
   result: BookedTicket,
-  options: { alreadyBooked: boolean; invoiceUrl: string | null },
+  options: { alreadyBooked: boolean; invoiceUrl: string | null; skipEmail?: boolean },
 ) {
-  const { alreadyBooked, invoiceUrl } = options;
+  const { alreadyBooked, invoiceUrl, skipEmail = false } = options;
 
   // Generate the QR credential. The registration is already saved, so a failure here
   // is reported to the attendee without undoing (or refunding) the booking.
@@ -253,9 +287,10 @@ async function deliverTicket(
       .eq('is_active', true)
       .maybeSingle();
 
-    if (alreadyBooked) {
+    if (alreadyBooked || skipEmail) {
       // An order finished twice (browser and webhook) emails once: the first finisher already sent it.
-      emailQueued = true;
+      // skipEmail: this ticket goes out in the booking's single email instead.
+      emailQueued = !skipEmail;
     } else if (personData.payment_order_id || !integrations) {
       // Paid tickets always get Aram's ticket + invoice email; free tickets get it when the event has
       // no email integration of its own. Sent to the email typed on the form.

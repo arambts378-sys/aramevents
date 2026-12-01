@@ -223,6 +223,163 @@ export async function sendTicketEmail(input: {
   }
 }
 
+/* ───────────── Several tickets in one booking ───────────── */
+
+export interface BookingTicketsEmailData {
+  to: string;
+  firstName: string;
+  eventName: string;
+  when: string;
+  venue: string | null;
+  /** One entry per ticket, in seat order. `qrCid` is set when its QR image is attached. */
+  tickets: { registrationNumber: string; ticketName: string | null; seat: string | null; qrCid: string | null }[];
+  invoice: { number: string; total: string; url: string } | null;
+}
+
+/** One email for a whole booking: every ticket, each with its own QR code. */
+export function buildBookingTicketsEmail(d: BookingTicketsEmailData) {
+  const count = d.tickets.length;
+  const subject = `Your ${count} tickets for ${d.eventName}${d.invoice ? ' and invoice' : ''}`;
+  const summary = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+    ${row('Tickets', `${count}`)}
+    ${row('When', esc(d.when))}
+    ${d.venue ? row('Where', esc(d.venue)) : ''}
+    ${d.invoice ? row('Amount paid', esc(d.invoice.total)) : ''}
+  </table>`;
+  const cards = d.tickets
+    .map(
+      (t, i) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border:1px solid ${LINE};border-radius:14px">
+        <tr>
+          <td style="padding:14px 16px;vertical-align:top">
+            <div style="font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:${MUTED}">Ticket ${i + 1} of ${count}</div>
+            ${t.seat ? `<div style="font-size:18px;font-weight:800;color:${INK};margin-top:4px">${esc(t.seat)}</div>` : ''}
+            ${t.ticketName ? `<div style="font-size:13px;color:${MUTED};margin-top:2px">${esc(t.ticketName)}</div>` : ''}
+            <div style="font-size:13px;color:${INK};margin-top:8px;font-family:monospace">${esc(t.registrationNumber)}</div>
+          </td>
+          <td style="padding:12px 14px;width:150px;text-align:right;vertical-align:middle">
+            ${
+              t.qrCid
+                ? `<img src="cid:${t.qrCid}" width="140" height="140" alt="QR code for ticket ${esc(t.registrationNumber)}" style="display:inline-block;border:1px solid ${LINE};border-radius:10px;padding:6px;background:#ffffff">`
+                : `<span style="font-size:12px;color:${MUTED}">QR code unavailable: show the ticket number</span>`
+            }
+          </td>
+        </tr>
+      </table>`,
+    )
+    .join('');
+  const invoice = d.invoice
+    ? `<div style="margin-top:20px;padding:16px;border:1px solid ${LINE};border-radius:12px;background:#FAFAFC">
+        <div style="font-size:14px;color:${INK};font-weight:700">Invoice ${esc(d.invoice.number)} · ${esc(d.invoice.total)}</div>
+        <div style="font-size:13px;color:${MUTED};margin:4px 0 12px">One invoice for the whole booking. View it online and download or print it as a PDF.</div>
+        ${button(d.invoice.url, 'View and download invoice')}
+      </div>`
+    : '';
+
+  const html = layout({
+    eyebrow: d.eventName,
+    title: `You're booked: ${count} tickets`,
+    intro: `<p style="margin:0">Hi ${esc(d.firstName)}, your booking for <strong>${esc(d.eventName)}</strong> is confirmed. Every seat has its own ticket and QR code below. Each person shows their own QR code at the entrance.</p>`,
+    body: summary + cards + invoice,
+    footer: `Keep this email: the QR codes are your entry passes, and each can be used once at each entry point. They are also attached as images, so you can forward one to each guest.<br>Questions? Reply to this email or write to ${esc(SUPPORT_EMAIL)}.`,
+  });
+
+  const text = [
+    `Hi ${d.firstName},`,
+    '',
+    `Your booking for ${d.eventName} is confirmed: ${count} tickets.`,
+    `When: ${d.when}`,
+    d.venue ? `Where: ${d.venue}` : null,
+    d.invoice ? `Amount paid: ${d.invoice.total}` : null,
+    '',
+    ...d.tickets.map((t, i) => `Ticket ${i + 1}: ${[t.seat, t.ticketName, t.registrationNumber].filter(Boolean).join(' · ')}`),
+    '',
+    'The QR code for each ticket is attached. Each person shows their own QR code at the entrance.',
+    d.invoice ? `\nInvoice ${d.invoice.number}: ${d.invoice.url}` : null,
+    '',
+    `Questions? Write to ${SUPPORT_EMAIL}.`,
+  ]
+    .filter((l) => l !== null)
+    .join('\n');
+
+  return { subject, html, text };
+}
+
+/**
+ * Emails a buyer every ticket of one booking in a single message. `invoiceUrl` is set for paid
+ * bookings (the invoice belongs to the first ticket). Never throws: returns whether it was sent.
+ */
+export async function sendBookingTicketsEmail(input: {
+  eventId: string;
+  tickets: { registrationId: string; qrToken?: string }[];
+  invoiceUrl?: string | null;
+}): Promise<boolean> {
+  if (!input.tickets.length) return false;
+  try {
+    const db = createAdminClient();
+    const ids = input.tickets.map((t) => t.registrationId);
+    const [{ data: regs }, { data: event }] = await Promise.all([
+      db.from('registrations').select('id, registration_number, metadata, person_id').in('id', ids),
+      db.from('events').select('name, start_date, start_time, end_time, location').eq('id', input.eventId).maybeSingle(),
+    ]);
+    if (!regs?.length || !event) return false;
+    const byId = new Map(regs.map((r) => [r.id as string, r]));
+    const { data: person } = await db.from('people').select('first_name, email').eq('id', regs[0].person_id).maybeSingle();
+    if (!person?.email) return false;
+
+    let invoice: BookingTicketsEmailData['invoice'] = null;
+    if (input.invoiceUrl) {
+      const { data: inv } = await db
+        .from('payment_invoices')
+        .select('invoice_number, amount')
+        .eq('registration_id', input.tickets[0].registrationId)
+        .maybeSingle();
+      if (inv) invoice = { number: inv.invoice_number, total: formatPaiseToINR(Number(inv.amount)), url: absolute(input.invoiceUrl) };
+    }
+
+    const images: { cid: string; name: string; mimeType: string; contentBase64: string }[] = [];
+    const attachments: { name: string; mimeType: string; contentBase64: string }[] = [];
+    const tickets: BookingTicketsEmailData['tickets'] = [];
+    for (const [i, t] of input.tickets.entries()) {
+      const reg = byId.get(t.registrationId);
+      if (!reg) continue;
+      const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_section?: string; seat_row?: string; seat_number?: number };
+      const seat = metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null;
+      let qrCid: string | null = null;
+      if (t.qrToken) {
+        qrCid = `ticket-qr-${i + 1}`;
+        const png = (await QRCode.toDataURL(t.qrToken, { errorCorrectionLevel: 'H', margin: 1, width: 300 })).replace(/^data:image\/png;base64,/, '');
+        images.push({ cid: qrCid, name: `ticket-${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: png });
+        // Named after the seat, so the buyer can forward each guest their own QR code.
+        const label = seat ? `${seat.replace(/[^A-Za-z0-9]+/g, '-')}-` : '';
+        attachments.push({ name: `ticket-${label}${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: png });
+      }
+      tickets.push({ registrationNumber: reg.registration_number, ticketName: metadata.ticket_type_name ?? null, seat, qrCid });
+    }
+
+    const mail = buildBookingTicketsEmail({
+      to: person.email,
+      firstName: person.first_name || 'there',
+      eventName: event.name,
+      when: eventWhen(event),
+      venue: event.location,
+      tickets,
+      invoice,
+    });
+
+    await sendTransactionalEmail({
+      to: person.email,
+      fromName: event.name,
+      replyTo: SUPPORT_EMAIL,
+      ...mail,
+      ...(images.length ? { inlineImages: images, attachments } : {}),
+    });
+    return true;
+  } catch (err) {
+    console.error('[emails] booking tickets email failed', { tickets: input.tickets.length, message: (err as Error)?.message });
+    return false;
+  }
+}
+
 /* ───────────── Sponsors and partners ───────────── */
 
 export interface SponsorEmailData {

@@ -252,6 +252,12 @@ export default function EventWorkspacePage() {
       href: `/app/events/${event.id}/tickets`,
     },
     {
+      title: 'Booked Seats',
+      description: 'See who booked which seat, and cancel tickets to put seats back on sale.',
+      icon: 'event_seat',
+      href: `/app/events/${event.id}/seats`,
+    },
+    {
       title: 'People & Team',
       description: 'Manage attendees, staff, and team permissions.',
       icon: 'badge',
