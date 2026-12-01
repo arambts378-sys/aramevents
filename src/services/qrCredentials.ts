@@ -263,6 +263,36 @@ export const qrCredentialsService = {
       credentialId: credential.id,
       registration: reg
     };
-  }
+  },
 
+  /**
+   * The raw QR token for a confirmed registration, creating its credential if it has none.
+   * Safe when several finishers of one paid order run at once (Razorpay sends more than one payment
+   * notice, and the buyer's browser reports back too): if another finisher creates the credential
+   * first, that one is read and used, so every finisher (and the email it sends) gets the QR code.
+   * Server-side only (admin client).
+   */
+  async ticketToken(eventId: string, registrationId: string): Promise<string | null> {
+    const read = async () => {
+      const { data } = await createAdminClient()
+        .from('qr_credentials')
+        .select('id, credential_token_hash')
+        .eq('registration_id', registrationId)
+        .eq('status', 'active')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      return data as { id: string; credential_token_hash: string } | null;
+    };
+    let credential = await read();
+    if (!credential) {
+      try {
+        credential = (await this.generateQrCredential(eventId, registrationId, true)).credential;
+      } catch {
+        // Lost the race: another finisher of the same order created it a moment ago.
+        credential = await read();
+      }
+    }
+    return credential ? this.recoverRawToken(credential.id, credential.credential_token_hash) : null;
+  },
 };

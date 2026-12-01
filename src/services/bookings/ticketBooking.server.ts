@@ -253,14 +253,9 @@ async function deliverTicket(
   // is reported to the attendee without undoing (or refunding) the booking.
   let qrToken: string | undefined;
   try {
-    // Read with the admin client: the buyer is not signed in, and when the payment webhook booked
-    // the order first, the credential already exists but is hidden from them by row security.
-    let credential = await qrCredentialsService.getQrCredential(result.registration_id, true);
-    if (!credential) {
-      const genResult = await qrCredentialsService.generateQrCredential(eventId, result.registration_id, true);
-      credential = genResult.credential;
-    }
-    if (credential) qrToken = qrCredentialsService.recoverRawToken(credential.id, credential.credential_token_hash);
+    // Admin read, and race-safe: the buyer is not signed in, and the payment webhook (which can
+    // arrive more than once) may be finishing the same order and creating the credential right now.
+    qrToken = (await qrCredentialsService.ticketToken(eventId, result.registration_id)) ?? undefined;
   } catch (error) {
     console.error('QR ticket generation failed', error);
   }
