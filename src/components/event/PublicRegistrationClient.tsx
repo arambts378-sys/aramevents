@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { registrationsService } from '@/services/registrations';
 import { EventRegistrationSettings } from '@/types';
@@ -8,6 +8,8 @@ import Link from 'next/link';
 import { FieldError, focusFirstError } from '@/components/ui/FieldError';
 import { FieldErrors, hasErrors, validatePublicRegistration, withoutFieldError } from '@/lib/validation/forms';
 import { TicketTemplate } from '../ticket/TicketTemplate';
+import { SeatPicker } from './seating/SeatPicker';
+import { parseSeatKey, rowLabel, type SeatMap } from '@/lib/seating/seatMap';
 import SponsorRequestForm from './SponsorRequestForm';
 import { sponsorKindsOffered, sponsorOptionsFrom, type PublicSponsorPackage, type SponsorKind } from '@/lib/events/sponsors';
 
@@ -41,9 +43,11 @@ interface Props {
   isConcert?: boolean;
   /** Buyers must verify their mobile number with a WhatsApp code before they can book */
   phoneOtpRequired?: boolean;
+  /** Reserved seating: buyers pick their seats on this map instead of choosing a ticket */
+  seatMap?: SeatMap | null;
 }
 
-export default function PublicRegistrationClient({ themeStyle, paymentsEnabled = false, whatsappEnabled = false, event, settings, slug, walkathonDistances = [], isWalkathon = false, tickets = [], sponsorPackages = [], initialRole = 'attendee', initialTicketId, venueLayout = null, isConcert = false, phoneOtpRequired = false }: Props) {
+export default function PublicRegistrationClient({ themeStyle, paymentsEnabled = false, whatsappEnabled = false, event, settings, slug, walkathonDistances = [], isWalkathon = false, tickets = [], sponsorPackages = [], initialRole = 'attendee', initialTicketId, venueLayout = null, isConcert = false, phoneOtpRequired = false, seatMap = null }: Props) {
   /** Wraps a screen in the website's theme: colours, fonts and button corners. */
   const themed = (screen: React.ReactNode) => (
     <div
@@ -70,6 +74,19 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
   const isRegistrationOpen = isPublicRegistrationEnabled(settings);
   const [error, setError] = useState<string | null>(isRegistrationOpen ? null : "Registration is currently closed for this event.");
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Reserved seating: the seats picked, and the random token that holds them while the buyer pays.
+  const seated = Boolean(seatMap) && role === 'attendee';
+  const [seatKeys, setSeatKeys] = useState<string[]>([]);
+  const [holdToken] = useState(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`,
+  );
+  const [heldUntil, setHeldUntil] = useState<number | null>(null);
+  const [seatRefresh, setSeatRefresh] = useState(0);
+  const [seatNotice, setSeatNotice] = useState<string | null>(null);
+  const [holdingSeats, setHoldingSeats] = useState(false);
 
   // Selected Ticket State
   const [selectedTicketId, setSelectedTicketId] = useState<string>(() => {
@@ -105,9 +122,56 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
   const sendOnWhatsApp = whatsappEnabled && whatsappOptIn;
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [successData, setSuccessData] = useState<{ registration_number: string, emailQueued?: boolean, emailDeliveryFailed?: boolean, whatsappSent?: boolean, qrToken?: string, invoiceUrl?: string | null } | null>(null);
+  const [successData, setSuccessData] = useState<{ registration_number: string, emailQueued?: boolean, emailDeliveryFailed?: boolean, whatsappSent?: boolean, qrToken?: string, invoiceUrl?: string | null, tickets?: { registration_number: string; qrToken?: string; seatLabel?: string }[] } | null>(null);
 
   const selectedTicket = tickets?.find(t => t.id === selectedTicketId) || null;
+  const quantity = seated ? Math.max(1, seatKeys.length) : 1;
+  const totalPrice = selectedTicket ? selectedTicket.price_amount * quantity : 0;
+
+  const changeSeats = (keys: string[]) => {
+    setSeatKeys(keys);
+    setHeldUntil(null);
+    setSeatNotice(null);
+    const section = keys.length && seatMap ? parseSeatKey(seatMap, keys[0])?.section : null;
+    if (section) setSelectedTicketId(section.ticketTypeId);
+  };
+
+  // Someone else booked a seat this buyer had picked (and was not holding): drop it.
+  const handleTakenSeats = useCallback((taken: Set<string>) => {
+    setSeatKeys((prev) => {
+      const next = prev.filter((k) => !taken.has(k));
+      if (next.length === prev.length) return prev;
+      setSeatNotice('Some of your seats were just booked by someone else, so they were removed. Please pick again.');
+      setHeldUntil(null);
+      return next;
+    });
+  }, []);
+
+  /** Holds the picked seats for a few minutes, then moves on to the buyer's details. */
+  const holdPickedSeats = async () => {
+    if (!event || !seatKeys.length || !selectedTicket) return;
+    setHoldingSeats(true);
+    setSeatNotice(null);
+    try {
+      const res = await fetch(`/api/seats/${event.id}/hold`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketTypeId: selectedTicket.id, seatKeys, holdToken }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setSeatNotice(data.error || 'Could not hold your seats. Please try again.');
+        if (data.taken) setSeatRefresh((n) => n + 1);
+        return;
+      }
+      setHeldUntil(Date.parse(data.heldUntil));
+      document.getElementById('your-details')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch {
+      setSeatNotice('Could not hold your seats. Check your connection and try again.');
+    } finally {
+      setHoldingSeats(false);
+    }
+  };
   const isPaidSelected = selectedTicket?.ticket_type === 'paid';
   const isTicketUnavailable = selectedTicket
     ? (selectedTicket.status === 'sold_out' || selectedTicket.status === 'sales_ended' || selectedTicket.status === 'scheduled')
@@ -120,6 +184,12 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!event) return;
+
+    if (seated && seatKeys.length === 0) {
+      setFormError('Choose your seats on the seat map first.');
+      document.getElementById('choose-seats')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
 
     // Ticket validation
     if (tickets && tickets.length > 0) {
@@ -159,7 +229,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
       try {
         paidOrderId = await payWithRazorpay({
           orderUrl: '/api/payments/razorpay/order',
-          orderBody: { eventId: event.id, ticketTypeId: selectedTicket.id, email: formData.email.trim(), phoneVerification: phoneToken, checkout: { ...formData, whatsapp_opt_in: sendOnWhatsApp ? 'yes' : '' } },
+          orderBody: { eventId: event.id, ticketTypeId: selectedTicket.id, email: formData.email.trim(), phoneVerification: phoneToken, ...(seated ? { seatKeys, holdToken } : {}), checkout: { ...formData, whatsapp_opt_in: sendOnWhatsApp ? 'yes' : '' } },
           title: event.name,
           name: `${formData.first_name} ${formData.last_name}`.trim(),
           email: formData.email.trim(),
@@ -170,6 +240,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
       } catch (err) {
         setFormError((err as Error).message);
         setIsSubmitting(false);
+        if (seated) setSeatRefresh((n) => n + 1);
         return;
       }
     }
@@ -182,12 +253,18 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
         cleanData.ticket_type_id = selectedTicketId;
         cleanData.quantity = 1;
       }
+      if (seated) {
+        cleanData.seat_keys = seatKeys;
+        cleanData.seat_hold_token = holdToken;
+        cleanData.quantity = seatKeys.length;
+      }
       if (paidOrderId) cleanData.payment_order_id = paidOrderId;
       if (sendOnWhatsApp) cleanData.whatsapp_opt_in = true;
       if (phoneToken) cleanData.phone_verification = phoneToken;
       
       const result = await submitRegistrationServerAction(event.id, cleanData);
       if (!result.ok) {
+        if (seated) setSeatRefresh((n) => n + 1);
         if (!paidOrderId) {
           setFormError(result.error);
         } else if (result.payment === 'refunded') {
@@ -205,7 +282,8 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
         emailDeliveryFailed: result.emailDeliveryFailed,
         whatsappSent: result.whatsappSent,
         invoiceUrl: result.invoiceUrl,
-        qrToken: result.qrToken
+        qrToken: result.qrToken,
+        tickets: result.tickets,
       });
     } catch {
       setFormError(paidOrderId
@@ -326,9 +404,29 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
             </figure>
           )}
 
-          <div className="mt-8 w-full">
-            <TicketTemplate data={ticketData} accent={accent} backdrop={backdrop} />
-          </div>
+          {successData.tickets && successData.tickets.length > 1 ? (
+            <div className="mt-8 w-full space-y-8">
+              <p className="text-[14px] font-semibold text-on-surface print:hidden">
+                {successData.tickets.length} tickets, one per seat. Each person shows their own QR code at the entrance.
+              </p>
+              {successData.tickets.map((t) => (
+                <TicketTemplate
+                  key={t.registration_number}
+                  data={{ ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName }}
+                  accent={accent}
+                  backdrop={backdrop}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="mt-8 w-full">
+              <TicketTemplate
+                data={successData.tickets?.[0]?.seatLabel ? { ...ticketData, ticketName: successData.tickets[0].seatLabel } : ticketData}
+                accent={accent}
+                backdrop={backdrop}
+              />
+            </div>
+          )}
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-3 text-[14px] font-semibold print:hidden">
             {calendarUrl && (
@@ -352,7 +450,9 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
 
   const phoneVerified = Boolean(phoneProof && phoneProof.phone === formData.phone.trim());
   const needsPhoneVerification = phoneOtpRequired && role === 'attendee' && !phoneVerified;
+  const needsSeats = seated && seatKeys.length === 0;
   const submitDisabled =
+    needsSeats ||
     needsPhoneVerification ||
     isSubmitting || (isWalkathon && walkathonDistances.length === 0) || (isPaidSelected && !paymentsEnabled) || isTicketUnavailable;
   const hasTickets = tickets && tickets.length > 0;
@@ -382,11 +482,59 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
       </header>
 
       <main className="flex-1 px-4 py-8 sm:px-6 sm:py-12">
+        {seated && seatMap && event && (
+          <section id="choose-seats" className="mx-auto mb-8 max-w-[1800px] scroll-mt-20">
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-primary">Step 1</p>
+                <h1 className="mt-1 text-[24px] font-bold leading-tight text-on-surface sm:text-[28px]">Choose your seats</h1>
+              </div>
+              <p className="text-[13px] text-on-surface-variant">Pick as many seats as you need in one tier. Each seat gets its own ticket and QR code.</p>
+            </div>
+            <SeatPicker
+              eventId={event.id}
+              seatMap={seatMap}
+              tickets={tickets}
+              selected={seatKeys}
+              onChange={changeSeats}
+              holdToken={holdToken}
+              refreshSignal={seatRefresh}
+              onTakenChange={handleTakenSeats}
+            />
+            {seatNotice && (
+              <p role="alert" className="mt-3 rounded-xl border border-amber-300/60 bg-amber-50 px-4 py-2.5 text-[13px] font-medium text-amber-900">{seatNotice}</p>
+            )}
+          </section>
+        )}
+        {seated && seatMap && seatKeys.length > 0 && !heldUntil && selectedTicket && (
+          <div className="fixed inset-x-0 bottom-0 z-30 border-t border-outline-variant/70 bg-surface/95 px-4 py-3 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.25)] backdrop-blur sm:px-6">
+            <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+              <div className="min-w-0 text-[13px] text-on-surface">
+                <p className="font-semibold">
+                  {seatKeys.length} {seatKeys.length === 1 ? 'seat' : 'seats'} · {selectedTicket.name}
+                </p>
+                <p className="truncate text-on-surface-variant">
+                  {seatKeys.map((k) => { const s = parseSeatKey(seatMap, k); return s ? `${rowLabel(s.row)}${s.seat}` : k; }).join(', ')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={holdPickedSeats}
+                disabled={holdingSeats}
+                className="inline-flex h-11 shrink-0 items-center gap-2 bg-primary px-6 text-[14px] font-semibold text-white disabled:opacity-60"
+                style={{ borderRadius: 'var(--website-button-radius, 12px)' }}
+              >
+                {holdingSeats ? 'Holding seats…' : `Continue · ${totalPrice > 0 ? formatPaiseToINR(totalPrice) : 'Free'}`}
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span>
+              </button>
+            </div>
+          </div>
+        )}
         <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-10">
           {/* Event summary */}
           {/* A tall venue plan would not fit a sticky column, so the summary only sticks without one. */}
           <aside className={venueLayout ? 'space-y-6 lg:self-start' : 'lg:sticky lg:top-24 lg:self-start'}>
-            <EventSummary event={event} selectedTicket={role === 'attendee' ? selectedTicket : null} />
+            <EventSummary event={event} selectedTicket={role === 'attendee' && !needsSeats ? selectedTicket : null} />
             {venueLayout && <VenueLayoutCard src={venueLayout.src} title={venueLayout.title} />}
           </aside>
 
@@ -456,7 +604,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                   noValidate
                   className="flex flex-col gap-8"
                 >
-                  {hasTickets && (
+                  {hasTickets && !seated && (
                     <fieldset className="space-y-3">
                       <StepLegend number={1} title="Choose your ticket" aside={`${tickets.length} ${tickets.length === 1 ? 'option' : 'options'}`} />
                       <div className="grid grid-cols-1 gap-3">
@@ -538,8 +686,9 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                     </fieldset>
                   )}
 
-                  <fieldset className="space-y-5">
+                  <fieldset id="your-details" className="scroll-mt-20 space-y-5">
                     <StepLegend number={hasTickets ? 2 : 1} title="Your details" aside="* Required" />
+                    {seated && heldUntil && seatKeys.length > 0 && <SeatHoldNotice until={heldUntil} count={seatKeys.length} onExpired={() => setHeldUntil(null)} />}
                     <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                       <Field label="First name" name="first_name" icon="person" autoComplete="given-name" required value={formData.first_name} onChange={update('first_name')} error={fieldErrors.first_name} />
                       <Field label="Last name" name="last_name" autoComplete="family-name" required value={formData.last_name} onChange={update('last_name')} error={fieldErrors.last_name} />
@@ -633,13 +782,18 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
 
                   {/* Summary and submit */}
                   <div className="-mx-5 -mb-6 mt-2 rounded-b-[var(--website-card-radius,16px)] border-t border-outline-variant/70 bg-on-surface/[0.02] px-5 py-5 sm:-mx-8 sm:-mb-8 sm:px-8">
-                    {selectedTicket && (
+                    {selectedTicket && !needsSeats && (
                       <div className="mb-4 flex items-center justify-between gap-3 text-[14px]">
                         <span className="min-w-0 truncate text-on-surface-variant">
-                          1 × <span className="font-medium text-on-surface">{selectedTicket.name}</span>
+                          {quantity} × <span className="font-medium text-on-surface">{selectedTicket.name}</span>
+                          {seated && seatMap && seatKeys.length > 0 && (
+                            <span className="block truncate text-[12px]">
+                              Seats {seatKeys.map((k) => { const s = parseSeatKey(seatMap, k); return s ? `${rowLabel(s.row)}${s.seat}` : k; }).join(', ')}
+                            </span>
+                          )}
                         </span>
                         <span className="shrink-0 whitespace-nowrap text-[18px] font-bold text-on-surface">
-                          {selectedTicket.price_amount > 0 ? formatPaiseToINR(selectedTicket.price_amount) : 'Free'}
+                          {totalPrice > 0 ? formatPaiseToINR(totalPrice) : 'Free'}
                         </span>
                       </div>
                     )}
@@ -655,6 +809,11 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                         </>
                       ) : isPaidSelected && !paymentsEnabled ? (
                         'Online payment not available'
+                      ) : needsSeats ? (
+                        <>
+                          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">event_seat</span>
+                          Choose your seats to continue
+                        </>
                       ) : needsPhoneVerification ? (
                         <>
                           <span className="material-symbols-outlined text-[18px]" aria-hidden="true">sms</span>
@@ -664,7 +823,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                         selectedTicket?.status === 'scheduled' ? 'Ticket sales not open yet' : 'This ticket is unavailable'
                       ) : (
                         <>
-                          {isPaidSelected && selectedTicket ? `Pay ${formatPaiseToINR(selectedTicket.price_amount)} and register` : 'Complete registration'}
+                          {isPaidSelected && selectedTicket ? `Pay ${formatPaiseToINR(totalPrice)} and ${seated ? 'book' : 'register'}` : 'Complete registration'}
                           <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{isPaidSelected ? 'lock' : 'arrow_forward'}</span>
                         </>
                       )}
@@ -799,6 +958,25 @@ function VenueLayoutCard({ src, title }: { src: string; title: string }) {
         <img src={src} alt={title} loading="lazy" className="mx-auto h-auto w-full object-contain" />
       </a>
     </figure>
+  );
+}
+
+/** "Your seats are held for 9:41": the buyer's seats stay theirs while they fill in the form. */
+function SeatHoldNotice({ until, count, onExpired }: { until: number; count: number; onExpired: () => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const left = Math.max(0, Math.floor((until - now) / 1000));
+  useEffect(() => {
+    if (left === 0) onExpired();
+  }, [left, onExpired]);
+  return (
+    <p className="flex items-center gap-2 rounded-xl bg-[#1EA83C]/10 px-4 py-2.5 text-[13px] font-medium text-on-surface">
+      <span className="material-symbols-outlined text-[18px] text-[#1EA83C]" aria-hidden="true">timer</span>
+      Your {count === 1 ? 'seat is' : `${count} seats are`} held for {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}. Finish booking before the timer runs out.
+    </p>
   );
 }
 
