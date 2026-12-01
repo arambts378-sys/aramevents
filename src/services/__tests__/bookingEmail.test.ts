@@ -13,6 +13,7 @@ const stubs: Record<string, unknown> = {
   '@/lib/site': { SITE_URL: 'https://aram.events', SUPPORT_EMAIL: 'support@aram.events' },
   '@/services/ticketService': { formatPaiseToINR: (p: number) => `₹${(p / 100).toLocaleString('en-IN')}` },
   '@/services/organizerMailer': { sendTransactionalEmail: async () => undefined },
+  '@/services/qrCredentials': { qrCredentialsService: { ticketToken: async () => null } },
 };
 const moduleWithLoad = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
 const realLoad = moduleWithLoad._load;

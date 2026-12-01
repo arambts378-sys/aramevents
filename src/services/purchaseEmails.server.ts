@@ -4,6 +4,17 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { SITE_URL, SUPPORT_EMAIL } from '@/lib/site';
 import { formatPaiseToINR } from '@/services/ticketService';
 import { sendTransactionalEmail } from '@/services/organizerMailer';
+import { qrCredentialsService } from '@/services/qrCredentials';
+
+/** The ticket's QR token: the one passed in, else read (or created) from the database. */
+async function qrTokenFor(eventId: string, registrationId: string, given?: string) {
+  if (given) return given;
+  try {
+    return (await qrCredentialsService.ticketToken(eventId, registrationId)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /*
  * Emails sent after someone books: attendees get their ticket (QR code) and, when they paid, a link
@@ -185,8 +196,9 @@ export async function sendTicketEmail(input: {
       if (inv) invoice = { number: inv.invoice_number, total: formatPaiseToINR(Number(inv.amount)), url: absolute(input.invoiceUrl) };
     }
 
-    const qrPng = input.qrToken
-      ? (await QRCode.toDataURL(input.qrToken, { errorCorrectionLevel: 'H', margin: 1, width: 400 })).replace(/^data:image\/png;base64,/, '')
+    const token = await qrTokenFor(input.eventId, input.registrationId, input.qrToken);
+    const qrPng = token
+      ? (await QRCode.toDataURL(token, { errorCorrectionLevel: 'H', margin: 1, width: 400 })).replace(/^data:image\/png;base64,/, '')
       : null;
 
     const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_row?: string; seat_number?: number };
@@ -345,9 +357,10 @@ export async function sendBookingTicketsEmail(input: {
       const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_section?: string; seat_row?: string; seat_number?: number };
       const seat = metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null;
       let qrCid: string | null = null;
-      if (t.qrToken) {
+      const token = await qrTokenFor(input.eventId, t.registrationId, t.qrToken);
+      if (token) {
         qrCid = `ticket-qr-${i + 1}`;
-        const png = (await QRCode.toDataURL(t.qrToken, { errorCorrectionLevel: 'H', margin: 1, width: 300 })).replace(/^data:image\/png;base64,/, '');
+        const png = (await QRCode.toDataURL(token, { errorCorrectionLevel: 'H', margin: 1, width: 300 })).replace(/^data:image\/png;base64,/, '');
         images.push({ cid: qrCid, name: `ticket-${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: png });
         // Named after the seat, so the buyer can forward each guest their own QR code.
         const label = seat ? `${seat.replace(/[^A-Za-z0-9]+/g, '-')}-` : '';
