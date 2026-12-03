@@ -14,6 +14,7 @@ const stubs: Record<string, unknown> = {
   '@/services/ticketService': { formatPaiseToINR: (p: number) => `₹${(p / 100).toLocaleString('en-IN')}` },
   '@/services/organizerMailer': { sendTransactionalEmail: async () => undefined },
   '@/services/qrCredentials': { qrCredentialsService: { ticketToken: async () => null } },
+  '@/lib/tickets/renderTicketImage.server': { ticketImagePng: async () => null },
 };
 const moduleWithLoad = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
 const realLoad = moduleWithLoad._load;
@@ -29,6 +30,7 @@ const tickets = Array.from({ length: 10 }, (_, i) => ({
   ticketName: 'Tier 4',
   seat: `Row C · Seat ${12 + i}`,
   qrCid: `ticket-qr-${i + 1}`,
+  picture: 'ticket' as const,
 }));
 
 describe('booking email', () => {
@@ -45,6 +47,8 @@ describe('booking email', () => {
     assert.equal(mail.subject, "Your 10 tickets for Bharadwaj's Autograph and invoice");
     for (let i = 1; i <= 10; i++) assert.ok(mail.html.includes(`cid:ticket-qr-${i}`), `QR ${i} in the email`);
     assert.ok(mail.html.includes('Row C · Seat 21'));
+    // The full ticket image (same as the site and WhatsApp), not a separate QR card
+    assert.equal((mail.html.match(/<img src="cid:ticket-qr-\d+" width="340"/g) ?? []).length, 10);
     assert.ok(mail.html.includes('Ticket 10 of 10'));
     assert.equal((mail.text.match(/^Ticket \d+:/gm) ?? []).length, 10);
     if (process.env.BOOKING_EMAIL_PREVIEW) fs.writeFileSync(process.env.BOOKING_EMAIL_PREVIEW, mail.html);

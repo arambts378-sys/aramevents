@@ -3,7 +3,7 @@ import crypto from 'crypto';
 /*
  * Signed, expiring links to a ticket's image (the designed ticket card with its QR code).
  *
- * Interakt (our WhatsApp provider) only takes a template's header image as a public URL, which
+ * Erixon (our WhatsApp provider) only takes a template's header image as a public URL, which
  * it and Meta download once when the message is sent. The link carries the ticket token, so it
  * is signed (only links we made render) and expires (an old link stops working).
  */

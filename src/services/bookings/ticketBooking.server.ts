@@ -12,6 +12,7 @@ import { isWhatsAppOptIn, sendTicketWhatsApp } from '@/services/whatsappTickets.
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
 import { bookSeats, loadSeatMap, seatsForOrder } from '@/services/seating.server';
 import { seatKeysFrom } from '@/lib/seating/seatMap';
+import { ticketImageUrl } from '@/lib/whatsapp/ticketImageLink';
 
 export type RegistrationActionResult =
   | {
@@ -27,7 +28,7 @@ export type RegistrationActionResult =
       /** Private link to the invoice, for paid tickets */
       invoiceUrl?: string | null;
       /** Every ticket booked: one per seat with reserved seating, otherwise just the one */
-      tickets?: { registration_id: string; registration_number: string; qrToken?: string; seatLabel?: string }[];
+      tickets?: { registration_id: string; registration_number: string; qrToken?: string; seatLabel?: string; imageUrl?: string | null }[];
     }
   | {
       ok: false;
@@ -236,6 +237,10 @@ export async function completeTicketRegistration(
       registration_number: d.booking.registration_number,
       qrToken: d.qrToken,
       seatLabel: d.booking.seat_label,
+      // The ticket image (same picture as the email and WhatsApp), as a signed link on this site.
+      imageUrl: d.qrToken
+        ? ticketImageUrl('', { eventId, registrationId: d.booking.registration_id, token: d.qrToken })
+        : null,
     })),
   };
 }

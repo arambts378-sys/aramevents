@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { eventCoverImage } from '@/lib/events/coverImage';
+import { eventCoverImage, eventListingDescription } from '@/lib/events/coverImage';
 
 export const metadata: Metadata = {
   title: 'Live events',
@@ -24,6 +24,8 @@ interface PublicEvent {
   description: string | null;
   flyer_url: string | null;
   website: { status?: string } | null;
+  /** Sells paid tickets right now (so the card says "Book tickets") */
+  sellsTickets?: boolean;
 }
 
 // The admin client bypasses RLS, so select only fields that are already public on each event page.
@@ -38,7 +40,20 @@ async function loadPublishedEvents(): Promise<PublicEvent[] | null> {
       .eq('status', 'published')
       .order('start_date', { ascending: true, nullsFirst: false });
     if (error) throw error;
-    return (data ?? []) as PublicEvent[];
+    const events = (data ?? []) as PublicEvent[];
+    // Events selling paid tickets get a "Book tickets" button instead of "View & register".
+    if (events.length) {
+      const { data: paid } = await createAdminClient()
+        .from('event_ticket_types')
+        .select('event_id')
+        .in('event_id', events.map((e) => e.id))
+        .eq('is_active', true)
+        .eq('visibility', 'public')
+        .eq('ticket_type', 'paid');
+      const selling = new Set((paid ?? []).map((t) => t.event_id as string));
+      for (const e of events) e.sellsTickets = selling.has(e.id);
+    }
+    return events;
   } catch (err) {
     console.error('Could not load published events', err);
     return null;
@@ -55,41 +70,32 @@ const formatDate = (date: string | null, time: string | null) => {
 
 function EventCard({ event, past }: { event: PublicEvent; past?: boolean }) {
   // The registration form works without a published website, so fall back to it.
-  const href =
-    event.website?.status === 'published' ? `/events/${event.slug}` : `/events/${event.slug}/register`;
+  const registerHref = `/events/${event.slug}/register`;
+  const href = event.website?.status === 'published' ? `/events/${event.slug}` : registerHref;
+  const book = !past && event.sellsTickets;
   const venue = event.format === 'Virtual' ? 'Online' : event.location || 'Venue to be announced';
   const cover = eventCoverImage(event.flyer_url, event.website);
+  const description = eventListingDescription(event.description, event.website);
 
   return (
-    <Link
-      href={href}
-      className={`group flex flex-col overflow-hidden rounded-2xl border border-ds-line bg-white shadow-xs transition-all hover:-translate-y-0.5 hover:border-ds-accent/50 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-accent ${
+    <div
+      className={`group relative flex flex-col overflow-hidden rounded-2xl border border-ds-line bg-white shadow-xs transition-all hover:-translate-y-0.5 hover:border-ds-accent/50 hover:shadow-md focus-within:ring-2 focus-within:ring-ds-accent ${
         past ? 'opacity-75' : ''
       }`}
     >
       {/*
-        Fixed-size frame so every card in a row lines up. Flyers come in any shape (often square or
-        portrait posters), so show the whole flyer over a blurred copy of itself instead of cropping it.
+        Fixed-size, poster-shaped frame (4:5) so every card in a row lines up and event posters, which
+        are usually portrait, fill it edge to edge with no empty bands at the sides.
       */}
-      <div className="relative aspect-[4/3] overflow-hidden bg-ds-accent-soft">
+      <div className="relative aspect-[4/5] overflow-hidden bg-ds-accent-soft">
         {cover ? (
-          <>
-            {/* eslint-disable-next-line @next/next/no-img-element -- flyers are user uploads on Supabase storage */}
-            <img
-              src={cover}
-              alt=""
-              aria-hidden="true"
-              className="absolute inset-0 h-full w-full scale-110 object-cover opacity-60 blur-xl"
-              loading="lazy"
-            />
-            {/* eslint-disable-next-line @next/next/no-img-element -- flyers are user uploads on Supabase storage */}
-            <img
-              src={cover}
-              alt=""
-              className="absolute inset-0 h-full w-full object-contain"
-              loading="lazy"
-            />
-          </>
+          // eslint-disable-next-line @next/next/no-img-element -- flyers are user uploads on Supabase storage
+          <img
+            src={cover}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-[1.03]"
+            loading="lazy"
+          />
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-ds-accent-soft to-white px-6 text-center">
             <span className="material-symbols-outlined text-[44px] text-ds-accent/70" aria-hidden="true">
@@ -105,7 +111,12 @@ function EventCard({ event, past }: { event: PublicEvent; past?: boolean }) {
         )}
       </div>
       <div className="flex flex-1 flex-col p-5">
-        <h3 className="text-lg font-bold leading-snug text-ds-ink group-hover:text-ds-accent-strong">{event.name}</h3>
+        <h3 className="text-lg font-bold leading-snug text-ds-ink group-hover:text-ds-accent-strong">
+          {/* The whole card opens the event; the stretched link covers it. */}
+          <Link href={href} className="after:absolute after:inset-0 focus-visible:outline-none">
+            {event.name}
+          </Link>
+        </h3>
         <p className="mt-2 flex items-center gap-1.5 text-sm text-ds-muted">
           <span className="material-symbols-outlined text-[17px]" aria-hidden="true">calendar_month</span>
           {formatDate(event.start_date, event.start_time)}
@@ -116,14 +127,25 @@ function EventCard({ event, past }: { event: PublicEvent; past?: boolean }) {
           </span>
           <span className="truncate">{venue}</span>
         </p>
-        {event.description && (
-          <p className="mt-3 line-clamp-2 text-sm leading-6 text-ds-muted">{event.description}</p>
+        {description && <p className="mt-3 line-clamp-2 text-sm leading-6 text-ds-muted">{description}</p>}
+        {book ? (
+          <div className="mt-auto pt-4">
+            {/* Above the card's stretched link, so it goes straight to seat selection and payment. */}
+            <Link
+              href={registerHref}
+              className="relative z-10 inline-flex h-10 items-center gap-1.5 rounded-xl bg-ds-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-ds-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-accent focus-visible:ring-offset-2"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">confirmation_number</span>
+              Book tickets
+            </Link>
+          </div>
+        ) : (
+          <span className="mt-auto pt-4 text-sm font-semibold text-ds-accent-strong">
+            {past ? 'View event' : 'View & register'} →
+          </span>
         )}
-        <span className="mt-auto pt-4 text-sm font-semibold text-ds-accent-strong">
-          {past ? 'View event' : 'View & register'} →
-        </span>
       </div>
-    </Link>
+    </div>
   );
 }
 

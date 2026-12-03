@@ -86,3 +86,4 @@ cloudflare-secrets.json
 
 # personal Claude Code settings
 /.claude/settings.local.json
+.whatsapp-template-samples/

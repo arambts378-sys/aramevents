@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { FieldError, focusFirstError } from '@/components/ui/FieldError';
 import { FieldErrors, hasErrors, validatePublicRegistration, withoutFieldError } from '@/lib/validation/forms';
 import { TicketTemplate, renderTicketPng } from '../ticket/TicketTemplate';
+import { TicketImageView, fetchTicketImage, ticketFileName } from '../ticket/TicketImageView';
 import { createZip } from '@/lib/zip';
 import { SeatPicker } from './seating/SeatPicker';
 import { parseSeatKey, rowLabel, type SeatMap } from '@/lib/seating/seatMap';
@@ -126,7 +127,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
   const sendOnWhatsApp = whatsappEnabled && whatsappOptIn;
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [successData, setSuccessData] = useState<{ registration_number: string, emailQueued?: boolean, emailDeliveryFailed?: boolean, whatsappSent?: boolean, qrToken?: string, invoiceUrl?: string | null, tickets?: { registration_number: string; qrToken?: string; seatLabel?: string }[] } | null>(null);
+  const [successData, setSuccessData] = useState<{ registration_number: string, emailQueued?: boolean, emailDeliveryFailed?: boolean, whatsappSent?: boolean, qrToken?: string, invoiceUrl?: string | null, tickets?: { registration_number: string; qrToken?: string; seatLabel?: string; imageUrl?: string | null }[] } | null>(null);
 
   const selectedTicket = tickets?.find(t => t.id === selectedTicketId) || null;
   const quantity = seated ? Math.max(1, seatKeys.length) : 1;
@@ -426,10 +427,13 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                       const used = new Set<string>();
                       for (const t of all) {
                         if (!t.qrToken) continue;
-                        const file = await renderTicketPng(
-                          { ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName },
-                          { accent, backdrop },
-                        );
+                        // The same ticket image the email and WhatsApp carry; drawn here only as a fallback.
+                        const file = t.imageUrl
+                          ? { name: ticketFileName(t.registration_number, t.seatLabel), bytes: await fetchTicketImage(t.imageUrl) }
+                          : await renderTicketPng(
+                              { ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName },
+                              { accent, backdrop },
+                            );
                         let name = file.name;
                         for (let n = 2; used.has(name); n++) name = file.name.replace(/\.png$/, `-${n}.png`);
                         used.add(name);
@@ -466,22 +470,36 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                 <p className="text-[12px] text-on-surface-variant">One .zip file with a ticket image per seat, named by seat. Send each guest their own.</p>
                 {zipError && <p role="alert" className="text-[13px] font-medium text-red-600">{zipError}</p>}
               </div>
-              {successData.tickets.map((t) => (
-                <TicketTemplate
-                  key={t.registration_number}
-                  data={{ ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName }}
-                  accent={accent}
-                  backdrop={backdrop}
-                />
-              ))}
+              {successData.tickets.map((t) =>
+                t.imageUrl ? (
+                  <TicketImageView key={t.registration_number} imageUrl={t.imageUrl} registrationNumber={t.registration_number} label={t.seatLabel} brand={accent} />
+                ) : (
+                  <TicketTemplate
+                    key={t.registration_number}
+                    data={{ ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName }}
+                    accent={accent}
+                    backdrop={backdrop}
+                  />
+                ),
+              )}
             </div>
           ) : (
             <div className="mt-8 w-full">
-              <TicketTemplate
-                data={successData.tickets?.[0]?.seatLabel ? { ...ticketData, ticketName: successData.tickets[0].seatLabel } : ticketData}
-                accent={accent}
-                backdrop={backdrop}
-              />
+              {successData.tickets?.[0]?.imageUrl ? (
+                // The same ticket image the email and WhatsApp carry
+                <TicketImageView
+                  imageUrl={successData.tickets[0].imageUrl}
+                  registrationNumber={successData.tickets[0].registration_number}
+                  label={successData.tickets[0].seatLabel || ticketData.ticketName}
+                  brand={accent}
+                />
+              ) : (
+                <TicketTemplate
+                  data={successData.tickets?.[0]?.seatLabel ? { ...ticketData, ticketName: successData.tickets[0].seatLabel } : ticketData}
+                  accent={accent}
+                  backdrop={backdrop}
+                />
+              )}
             </div>
           )}
 

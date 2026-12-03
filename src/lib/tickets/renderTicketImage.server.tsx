@@ -1,0 +1,118 @@
+import 'server-only';
+import { ImageResponse } from 'next/og';
+import QRCode from 'qrcode';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { cleanLocation } from '@/lib/events/cleanLocation';
+import { resolveWebsiteTheme } from '@/lib/events/websiteTheme';
+import { TICKET_IMAGE_WIDTH, WebsiteTicketCard, websiteTicketHeight, type WebsiteTicketData } from './WebsiteTicketCard';
+
+/*
+ * One ticket image for every channel: the confirmation page (and its downloads), the ticket email
+ * and WhatsApp all show exactly this picture, so the ticket looks the same everywhere.
+ */
+
+type FontSpec = { name: string; data: ArrayBuffer; weight: 400 | 600 | 700; style: 'normal' };
+const FONT_WEIGHTS = [400, 600, 700] as const;
+let fontCache: Promise<FontSpec[]> | null = null;
+
+/** Inter from Google Fonts as TrueType (what the renderer reads), cached per server instance. */
+function loadFonts(): Promise<FontSpec[]> {
+  fontCache ??= Promise.all(
+    FONT_WEIGHTS.map(async (weight) => {
+      try {
+        const css = await fetch(`https://fonts.googleapis.com/css2?family=Inter:wght@${weight}&display=swap`).then((r) => r.text());
+        const url = css.match(/src: url\(([^)]+)\) format\('(?:truetype|opentype)'\)/)?.[1];
+        if (!url) return null;
+        const data = await fetch(url).then((r) => r.arrayBuffer());
+        return { name: 'Inter', data, weight, style: 'normal' as const };
+      } catch {
+        return null;
+      }
+    }),
+  ).then((fonts) => {
+    const loaded = fonts.filter((f): f is FontSpec => f !== null);
+    if (loaded.length < FONT_WEIGHTS.length) fontCache = null; // try again next time
+    return loaded;
+  });
+  return fontCache;
+}
+
+const isHex = (v: unknown): v is string => typeof v === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v.trim());
+
+function formatDate(date: string | null | undefined) {
+  if (!date) return '';
+  const d = new Date(`${date}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function formatTime(time: string | null | undefined) {
+  if (!time) return '';
+  const [h, m] = time.split(':').map(Number);
+  if (Number.isNaN(h)) return '';
+  return new Date(2000, 0, 1, h, m || 0).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+}
+
+/** Everything printed on one ticket, from the database. Null if the ticket does not exist. */
+export async function loadTicketImageData(input: { eventId: string; registrationId: string; token: string }): Promise<WebsiteTicketData | null> {
+  const db = createAdminClient();
+  const [{ data: reg }, { data: event }] = await Promise.all([
+    db.from('registrations').select('registration_number, person_id, metadata, event_id, ticket_type_id, distance_category_id').eq('id', input.registrationId).maybeSingle(),
+    db.from('events').select('name, type, format, start_date, end_date, start_time, end_time, timezone, location, website').eq('id', input.eventId).maybeSingle(),
+  ]);
+  if (!reg || !event || reg.event_id !== input.eventId) return null;
+
+  const [{ data: person }, { data: ticketType }, { data: category }] = await Promise.all([
+    db.from('people').select('email').eq('id', reg.person_id).maybeSingle(),
+    reg.ticket_type_id ? db.from('event_ticket_types').select('name').eq('id', reg.ticket_type_id).maybeSingle() : Promise.resolve({ data: null }),
+    reg.distance_category_id
+      ? db.from('walkathon_distance_categories').select('name').eq('id', reg.distance_category_id).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  const website = (event.website ?? null) as { published?: unknown; draft?: unknown } | null;
+  const theme = resolveWebsiteTheme(website?.published ?? website?.draft ?? null);
+  const brand = isHex(theme?.colors?.primary) ? theme.colors.primary.trim() : '#5A3DE0';
+  const notch = isHex(theme?.colors?.background) ? theme.colors.background.trim() : '#F5F4F7';
+
+  const metadata = (reg.metadata ?? {}) as { seat_label?: string; ticket_type_name?: string };
+  const start = event.start_date ? new Date(`${event.start_date}T00:00:00`) : null;
+  const validStart = start && !Number.isNaN(start.getTime());
+  const dateLabel = formatDate(event.start_date) || 'Date to be announced';
+  const endLabel = event.end_date && event.end_date !== event.start_date ? formatDate(event.end_date) : '';
+  const time = [formatTime(event.start_time), formatTime(event.end_time)].filter(Boolean).join(' – ');
+
+  return {
+    type: event.type || 'Event',
+    eventName: event.name || 'Event ticket',
+    ticketName: metadata.seat_label || metadata.ticket_type_name || ticketType?.name || null,
+    monthShort: validStart ? start!.toLocaleDateString('en-IN', { month: 'short' }) : 'TBA',
+    dayNum: validStart ? String(start!.getDate()) : '–',
+    dateLine: endLabel ? `${dateLabel} – ${endLabel}` : dateLabel,
+    timeLine: time ? `${time}${event.timezone === 'Asia/Kolkata' ? ' IST' : ''}` : 'Time to be announced',
+    venue: cleanLocation(event.location) || (event.format === 'Virtual' ? 'Online' : 'Venue to be announced'),
+    distance: event.type === 'Walkathon' && category?.name ? String(category.name) : null,
+    registrationNumber: reg.registration_number,
+    email: person?.email ?? null,
+    qrDataUrl: await QRCode.toDataURL(input.token, { width: 504, margin: 0, errorCorrectionLevel: 'H', color: { dark: '#16151A', light: '#FFFFFF' } }),
+    brand,
+    notch,
+  };
+}
+
+/** The ticket as a PNG response. */
+export async function renderTicketImage(data: WebsiteTicketData, headers?: Record<string, string>) {
+  return new ImageResponse(<WebsiteTicketCard d={data} />, {
+    width: TICKET_IMAGE_WIDTH,
+    height: websiteTicketHeight(data),
+    fonts: await loadFonts(),
+    headers,
+  });
+}
+
+/** The ticket as PNG bytes (for email attachments), or null if it does not exist. */
+export async function ticketImagePng(input: { eventId: string; registrationId: string; token: string }): Promise<Uint8Array | null> {
+  const data = await loadTicketImageData(input);
+  if (!data) return null;
+  const res = await renderTicketImage(data);
+  return new Uint8Array(await res.arrayBuffer());
+}
