@@ -1,6 +1,6 @@
 /**
  * Mobile number verification on WhatsApp, with fetch and the database replaced by in-memory fakes:
- * proves the code flow, limits and proof tokens, not that Interakt delivers. Run: npm run test:whatsapp
+ * proves the code flow, limits and proof tokens, not that Erixon delivers. Run: npm run test:whatsapp
  */
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -59,6 +59,7 @@ const realLoad = moduleWithLoad._load;
 moduleWithLoad._load = function (request: string, ...rest: unknown[]) {
   if (request in stubs) return stubs[request];
   if (request === '@/lib/whatsapp/ticketImageLink') request = require.resolve('../../lib/whatsapp/ticketImageLink');
+  if (request === '@/lib/whatsapp/provider') request = require.resolve('../../lib/whatsapp/provider');
   if (request === '@/services/whatsappTickets.server') request = require.resolve('../whatsappTickets.server');
   return realLoad.call(this, request, ...rest);
 };
@@ -66,13 +67,13 @@ moduleWithLoad._load = function (request: string, ...rest: unknown[]) {
 const otp = require('../phoneOtp.server') as typeof import('../phoneOtp.server');
 
 const realFetch = globalThis.fetch;
-const MANAGED = ['INTERAKT_API_KEY', 'WHATSAPP_OTP_TEMPLATE', 'WHATSAPP_DEFAULT_COUNTRY_CODE', 'OTP_PEPPER_SECRET'];
+const MANAGED = ['ERIXON_API_TOKEN', 'ERIXON_VENDOR_UID', 'WHATSAPP_OTP_TEMPLATE', 'WHATSAPP_DEFAULT_COUNTRY_CODE', 'OTP_PEPPER_SECRET'];
 const saved: Record<string, string | undefined> = {};
 let sent: { body: Record<string, unknown> }[] = [];
 let accept = true;
 
 /** The code in the last WhatsApp message */
-const lastCode = () => ((sent.at(-1)!.body.template as { bodyValues: string[] }).bodyValues[0]);
+const lastCode = () => String(sent.at(-1)!.body.field_1);
 /** Pretend the last code was sent long enough ago to ask for another */
 const age = (seconds: number) => table.forEach((r) => (r.created_at = new Date(Date.parse(String(r.created_at)) - seconds * 1000).toISOString()));
 
@@ -81,7 +82,8 @@ beforeEach(() => {
     saved[key] = process.env[key];
     delete process.env[key];
   }
-  process.env.INTERAKT_API_KEY = 'test-key';
+  process.env.ERIXON_API_TOKEN = 'test-token';
+  process.env.ERIXON_VENDOR_UID = 'vendor-1';
   process.env.WHATSAPP_OTP_TEMPLATE = 'ticket_otp';
   process.env.OTP_PEPPER_SECRET = 'test-pepper';
   table = [];
@@ -90,8 +92,8 @@ beforeEach(() => {
   globalThis.fetch = (async (_url: string, init: RequestInit) => {
     sent.push({ body: JSON.parse(String(init.body)) });
     return accept
-      ? new Response(JSON.stringify({ result: true, id: 'm1' }), { status: 201 })
-      : new Response(JSON.stringify({ result: false, message: 'Template not found' }), { status: 400 });
+      ? new Response(JSON.stringify({ result: 'success', message: 'Message sent successfully' }), { status: 200 })
+      : new Response(JSON.stringify({ result: 'failed', message: 'Template not found' }), { status: 200 });
   }) as typeof fetch;
 });
 afterEach(() => {
@@ -111,12 +113,11 @@ describe('phone OTP', () => {
   test('sends a 6-digit code with the copy-code button and stores only its hash', async () => {
     const result = await otp.sendPhoneOtp('98765 43210', '1.2.3.4');
     assert.equal(result.ok, true);
-    const body = sent[0].body as { countryCode: string; phoneNumber: string; template: { name: string; bodyValues: string[]; buttonValues: Record<string, string[]> } };
-    assert.equal(body.countryCode, '+91');
-    assert.equal(body.phoneNumber, '9876543210');
-    assert.equal(body.template.name, 'ticket_otp');
+    const body = sent[0].body as { phone_number: string; template_name: string; field_1: string; copy_code: string };
+    assert.equal(body.phone_number, '919876543210');
+    assert.equal(body.template_name, 'ticket_otp');
     assert.match(lastCode(), /^\d{6}$/);
-    assert.deepEqual(body.template.buttonValues, { '0': [lastCode()] });
+    assert.equal(body.copy_code, lastCode());
     assert.equal(table.length, 1);
     assert.notEqual(table[0].otp_hash, lastCode());
     assert.equal(table[0].phone, '919876543210');

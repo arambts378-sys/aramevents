@@ -5,6 +5,22 @@ import { SITE_URL, SUPPORT_EMAIL } from '@/lib/site';
 import { formatPaiseToINR } from '@/services/ticketService';
 import { sendTransactionalEmail } from '@/services/organizerMailer';
 import { qrCredentialsService } from '@/services/qrCredentials';
+import { ticketImagePng } from '@/lib/tickets/renderTicketImage.server';
+
+/**
+ * The ticket picture for an email, base64: the same ticket image the site shows and WhatsApp sends,
+ * or, if drawing it fails, the bare QR code so the email still gets the buyer in.
+ */
+async function ticketPicture(eventId: string, registrationId: string, token: string, qrWidth: number) {
+  try {
+    const png = await ticketImagePng({ eventId, registrationId, token });
+    if (png) return { kind: 'ticket' as const, base64: Buffer.from(png).toString('base64') };
+  } catch (err) {
+    console.error('[emails] ticket image failed, sending the QR code instead', { registrationId, message: (err as Error)?.message });
+  }
+  const qr = await QRCode.toDataURL(token, { errorCorrectionLevel: 'H', margin: 1, width: qrWidth });
+  return { kind: 'qr' as const, base64: qr.replace(/^data:image\/png;base64,/, '') };
+}
 
 /** The ticket's QR token: the one passed in, else read (or created) from the database. */
 async function qrTokenFor(eventId: string, registrationId: string, given?: string) {
@@ -102,8 +118,8 @@ export interface TicketEmailData {
   ticketName: string | null;
   /** Reserved seating: "Row C · Seat 12" */
   seat?: string | null;
-  /** True when a QR image is attached (cid:ticket-qr) */
-  hasQr: boolean;
+  /** What is attached as cid:ticket-qr: the full ticket image, the bare QR code, or nothing */
+  picture: 'ticket' | 'qr' | null;
   invoice: { number: string; total: string; url: string } | null;
 }
 
@@ -118,7 +134,12 @@ export function buildTicketEmail(d: TicketEmailData) {
     ${d.venue ? row('Where', esc(d.venue)) : ''}
     ${d.invoice ? row('Amount paid', esc(d.invoice.total)) : ''}
   </table>`;
-  const qr = d.hasQr
+  const qr = d.picture === 'ticket'
+    ? `<div style="text-align:center;margin:20px 0 8px">
+        <img src="cid:ticket-qr" width="340" alt="Your ticket ${esc(d.registrationNumber)}" style="display:inline-block;width:100%;max-width:340px;height:auto;border-radius:14px">
+        <div style="color:${MUTED};font-size:12px;margin-top:8px">This is your ticket: show its QR code at the entrance. It is also attached to this email.</div>
+      </div>`
+    : d.picture === 'qr'
     ? `<div style="text-align:center;margin:20px 0 8px">
         <div style="display:inline-block;padding:12px;border:1px solid ${LINE};border-radius:14px;background:#ffffff">
           <img src="cid:ticket-qr" width="200" height="200" alt="Ticket QR code ${esc(d.registrationNumber)}" style="display:block">
@@ -155,7 +176,7 @@ export function buildTicketEmail(d: TicketEmailData) {
     d.venue ? `Where: ${d.venue}` : null,
     d.invoice ? `Amount paid: ${d.invoice.total}` : null,
     '',
-    d.hasQr ? 'Your ticket QR code is attached. Show it at the entrance.' : 'Show your registration number at the entrance.',
+    d.picture ? 'Your ticket is attached. Show its QR code at the entrance.' : 'Show your registration number at the entrance.',
     d.invoice ? `\nInvoice ${d.invoice.number}: ${d.invoice.url}` : null,
     '',
     `Questions? Write to ${SUPPORT_EMAIL}.`,
@@ -197,9 +218,7 @@ export async function sendTicketEmail(input: {
     }
 
     const token = await qrTokenFor(input.eventId, input.registrationId, input.qrToken);
-    const qrPng = token
-      ? (await QRCode.toDataURL(token, { errorCorrectionLevel: 'H', margin: 1, width: 400 })).replace(/^data:image\/png;base64,/, '')
-      : null;
+    const picture = token ? await ticketPicture(input.eventId, input.registrationId, token, 400) : null;
 
     const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_row?: string; seat_number?: number };
     const mail = buildTicketEmail({
@@ -212,7 +231,7 @@ export async function sendTicketEmail(input: {
       registrationNumber: reg.registration_number,
       ticketName: metadata.ticket_type_name ?? null,
       seat: metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null,
-      hasQr: Boolean(qrPng),
+      picture: picture?.kind ?? null,
       invoice,
     });
 
@@ -221,10 +240,10 @@ export async function sendTicketEmail(input: {
       fromName: event.name,
       replyTo: SUPPORT_EMAIL,
       ...mail,
-      ...(qrPng
+      ...(picture
         ? {
-            inlineImages: [{ cid: 'ticket-qr', name: 'ticket-qr.png', mimeType: 'image/png', contentBase64: qrPng }],
-            attachments: [{ name: `ticket-${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: qrPng }],
+            inlineImages: [{ cid: 'ticket-qr', name: `ticket-${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: picture.base64 }],
+            attachments: [{ name: `ticket-${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: picture.base64 }],
           }
         : {}),
     });
@@ -243,8 +262,11 @@ export interface BookingTicketsEmailData {
   eventName: string;
   when: string;
   venue: string | null;
-  /** One entry per ticket, in seat order. `qrCid` is set when its QR image is attached. */
-  tickets: { registrationNumber: string; ticketName: string | null; seat: string | null; qrCid: string | null }[];
+  /**
+   * One entry per ticket, in seat order. `qrCid` names its attached picture: the full ticket image
+   * (`picture: 'ticket'`, the same as the site and WhatsApp) or the bare QR code (`'qr'`).
+   */
+  tickets: { registrationNumber: string; ticketName: string | null; seat: string | null; qrCid: string | null; picture?: 'ticket' | 'qr' | null }[];
   invoice: { number: string; total: string; url: string } | null;
 }
 
@@ -259,8 +281,13 @@ export function buildBookingTicketsEmail(d: BookingTicketsEmailData) {
     ${d.invoice ? row('Amount paid', esc(d.invoice.total)) : ''}
   </table>`;
   const cards = d.tickets
-    .map(
-      (t, i) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border:1px solid ${LINE};border-radius:14px">
+    .map((t, i) =>
+      t.qrCid && t.picture === 'ticket'
+        ? `<div style="margin-top:18px;text-align:center">
+        <div style="font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:${MUTED};margin-bottom:8px">Ticket ${i + 1} of ${count}${t.seat ? ` · ${esc(t.seat)}` : ''}</div>
+        <img src="cid:${t.qrCid}" width="340" alt="Ticket ${esc(t.registrationNumber)}${t.seat ? `, ${esc(t.seat)}` : ''}" style="display:inline-block;width:100%;max-width:340px;height:auto;border-radius:14px">
+      </div>`
+        : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border:1px solid ${LINE};border-radius:14px">
         <tr>
           <td style="padding:14px 16px;vertical-align:top">
             <div style="font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:${MUTED}">Ticket ${i + 1} of ${count}</div>
@@ -357,16 +384,20 @@ export async function sendBookingTicketsEmail(input: {
       const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_section?: string; seat_row?: string; seat_number?: number };
       const seat = metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null;
       let qrCid: string | null = null;
+      let pictureKind: 'ticket' | 'qr' | null = null;
       const token = await qrTokenFor(input.eventId, t.registrationId, t.qrToken);
       if (token) {
         qrCid = `ticket-qr-${i + 1}`;
-        const png = (await QRCode.toDataURL(token, { errorCorrectionLevel: 'H', margin: 1, width: 300 })).replace(/^data:image\/png;base64,/, '');
-        images.push({ cid: qrCid, name: `ticket-${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: png });
-        // Named after the seat, so the buyer can forward each guest their own QR code.
+        const picture = await ticketPicture(input.eventId, t.registrationId, token, 300);
+        pictureKind = picture.kind;
+        // Named after the seat, so the buyer can forward each guest their own ticket.
         const label = seat ? `${seat.replace(/[^A-Za-z0-9]+/g, '-')}-` : '';
-        attachments.push({ name: `ticket-${label}${reg.registration_number}.png`, mimeType: 'image/png', contentBase64: png });
+        const name = `ticket-${label}${reg.registration_number}.png`;
+        images.push({ cid: qrCid, name, mimeType: 'image/png', contentBase64: picture.base64 });
+        // The ticket image is already in the email (and can be saved from it); attach only bare QR codes.
+        if (picture.kind === 'qr') attachments.push({ name, mimeType: 'image/png', contentBase64: picture.base64 });
       }
-      tickets.push({ registrationNumber: reg.registration_number, ticketName: metadata.ticket_type_name ?? null, seat, qrCid });
+      tickets.push({ registrationNumber: reg.registration_number, ticketName: metadata.ticket_type_name ?? null, seat, qrCid, picture: pictureKind });
     }
 
     const mail = buildBookingTicketsEmail({
@@ -384,7 +415,7 @@ export async function sendBookingTicketsEmail(input: {
       fromName: event.name,
       replyTo: SUPPORT_EMAIL,
       ...mail,
-      ...(images.length ? { inlineImages: images, attachments } : {}),
+      ...(images.length ? { inlineImages: images, ...(attachments.length ? { attachments } : {}) } : {}),
     });
     return true;
   } catch (err) {

@@ -1,21 +1,22 @@
 import 'server-only';
 import crypto from 'crypto';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { splitWhatsAppNumber, toWhatsAppNumber } from '@/services/whatsappTickets.server';
+import { toWhatsAppNumber } from '@/services/whatsappTickets.server';
+import { defaultTemplateLanguage, sendWhatsAppTemplate, whatsappProvider } from '@/lib/whatsapp/provider';
 
 /*
- * Mobile number verification for ticket booking: a 6-digit code sent on WhatsApp through Interakt.
+ * Mobile number verification for ticket booking: a 6-digit code sent on WhatsApp through Erixon
+ * (see lib/whatsapp/provider.ts).
  * The buyer must enter it before they can book, so every ticket is tied to a number that works.
  *
- * Needs an Authentication template approved by Meta (Interakt > Templates > Category:
- * Authentication, with the "Copy code" button). Its name goes in WHATSAPP_OTP_TEMPLATE. Until that
- * is set, booking works as before without the check.
+ * Needs an Authentication template approved by Meta, with the "Copy code" button (create it in
+ * Meta's WhatsApp Manager; Erixon then syncs it). Its body is "{{1}} is your verification code."
+ * Its name goes in WHATSAPP_OTP_TEMPLATE. Until that is set, booking works without the check.
  *
  * Codes are stored only as HMAC hashes, expire after 10 minutes and allow 5 tries. Sending is
  * rate limited per number and per IP, because every message costs money.
  */
 
-const INTERAKT_MESSAGE_URL = 'https://api.interakt.ai/v1/public/message/';
 export const OTP_EXPIRY_MINUTES = 10;
 export const OTP_RESEND_SECONDS = 45;
 const OTP_MAX_ATTEMPTS = 5;
@@ -25,13 +26,13 @@ const MAX_SENDS_PER_IP_PER_HOUR = 15;
 const VERIFIED_TTL_SECONDS = 60 * 60;
 
 function otpConfig() {
-  const apiKey = process.env.INTERAKT_API_KEY?.trim();
+  const provider = whatsappProvider();
   const template = process.env.WHATSAPP_OTP_TEMPLATE?.trim();
-  if (!apiKey || !template) return null;
+  if (!provider || !template) return null;
   return {
-    apiKey,
     template,
-    language: process.env.WHATSAPP_OTP_TEMPLATE_LANGUAGE?.trim() || process.env.WHATSAPP_TEMPLATE_LANGUAGE?.trim() || 'en',
+    language:
+      process.env.WHATSAPP_OTP_TEMPLATE_LANGUAGE?.trim() || process.env.WHATSAPP_TEMPLATE_LANGUAGE?.trim() || defaultTemplateLanguage(),
     defaultCountryCode: (process.env.WHATSAPP_DEFAULT_COUNTRY_CODE || '91').replace(/\D/g, ''),
   };
 }
@@ -107,24 +108,14 @@ export async function sendPhoneOtp(rawPhone: unknown, clientIp: string): Promise
   }
 
   try {
-    const res = await fetch(INTERAKT_MESSAGE_URL, {
-      method: 'POST',
-      headers: { Authorization: `Basic ${cfg.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...splitWhatsAppNumber(phone),
-        callbackData: 'phone-otp',
-        type: 'Template',
-        template: {
-          name: cfg.template,
-          languageCode: cfg.language,
-          bodyValues: [code],
-          // Authentication templates have a "Copy code" button that carries the code too.
-          buttonValues: { '0': [code] },
-        },
-      }),
+    // Authentication templates carry the code in the body and in their "Copy code" button.
+    await sendWhatsAppTemplate({
+      to: phone,
+      template: cfg.template,
+      language: cfg.language,
+      bodyValues: [code],
+      copyCode: code,
     });
-    const data = (await res.json().catch(() => ({}))) as { result?: boolean; message?: string };
-    if (!res.ok || data.result === false) throw new Error(`Interakt ${res.status}: ${data.message ?? 'unknown error'}`);
   } catch (err) {
     console.error('[phone-otp] WhatsApp send failed', (err as Error)?.message);
     // Don't count a code that never arrived against the buyer's limits.
