@@ -5,7 +5,8 @@
  * Settings: ERIXON_API_TOKEN + ERIXON_VENDOR_UID (Erixon > Settings > API & Webhook), optional
  * ERIXON_API_BASE (default https://meta.whatsappmessages.in/api).
  * POST {base}/{vendorUid}/contact/send-template-message with a Bearer token; body values go in
- * field_1..field_N, the header image in header_image, an OTP in copy_code. Success is
+ * field_1..field_N, the header image in header_image, an OTP in copy_code AND button_0 (Erixon
+ * refuses an authentication template without button_0: "The button 0 field is required"). Success is
  * { "result": "success" } (an invalid token is { "result": "failed" } with HTTP 200).
  */
 
@@ -57,7 +58,11 @@ export async function sendWhatsAppTemplate(message: TemplateMessage): Promise<vo
   };
   message.bodyValues.forEach((value, i) => (body[`field_${i + 1}`] = value));
   if (message.headerImage) body.header_image = message.headerImage;
-  if (message.copyCode) body.copy_code = message.copyCode;
+  if (message.copyCode) {
+    // The copy-code button is the template's button 0; Erixon needs the code under both names.
+    body.copy_code = message.copyCode;
+    body.button_0 = message.copyCode;
+  }
   const contact = Object.fromEntries(Object.entries(message.contact ?? {}).filter(([, v]) => typeof v === 'string' && v.trim()));
   if (Object.keys(contact).length) body.contact = contact;
 

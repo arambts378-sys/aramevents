@@ -74,6 +74,8 @@ describe('whatsapp provider', () => {
     assert.equal(calls[0].url, 'https://example.test/api/v/contact/send-template-message');
     assert.equal(body.field_1, '123456');
     assert.equal(body.copy_code, '123456');
+    // Erixon refuses an authentication template without button_0
+    assert.equal(body.button_0, '123456');
   });
 
   test('Erixon: a failed result throws with its message', async () => {
