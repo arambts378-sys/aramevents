@@ -113,11 +113,12 @@ describe('phone OTP', () => {
   test('sends a 6-digit code with the copy-code button and stores only its hash', async () => {
     const result = await otp.sendPhoneOtp('98765 43210', '1.2.3.4');
     assert.equal(result.ok, true);
-    const body = sent[0].body as { phone_number: string; template_name: string; field_1: string; copy_code: string };
+    const body = sent[0].body as { phone_number: string; template_name: string; field_1: string; copy_code: string; button_0: string };
     assert.equal(body.phone_number, '919876543210');
     assert.equal(body.template_name, 'ticket_otp');
     assert.match(lastCode(), /^\d{6}$/);
     assert.equal(body.copy_code, lastCode());
+    assert.equal(body.button_0, lastCode());
     assert.equal(table.length, 1);
     assert.notEqual(table[0].otp_hash, lastCode());
     assert.equal(table[0].phone, '919876543210');
