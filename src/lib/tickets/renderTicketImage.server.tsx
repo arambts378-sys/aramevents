@@ -93,20 +93,35 @@ export async function loadTicketImageData(input: { eventId: string; registration
     distance: event.type === 'Walkathon' && category?.name ? String(category.name) : null,
     registrationNumber: reg.registration_number,
     email: person?.email ?? null,
-    qrDataUrl: await QRCode.toDataURL(input.token, { width: 504, margin: 0, errorCorrectionLevel: 'H', color: { dark: '#16151A', light: '#FFFFFF' } }),
+    qrDataUrl: await QRCode.toDataURL(input.token, { width: 336, margin: 0, errorCorrectionLevel: 'H', color: { dark: '#16151A', light: '#FFFFFF' } }),
     brand,
     notch,
   };
 }
 
+// Ticket images are drawn one at a time per server instance: two at once (a page showing two
+// tickets, or a booking emailing several) ran a Cloudflare Worker out of memory (error 1102).
+let renderQueue: Promise<unknown> = Promise.resolve();
+
+/** The ticket as PNG bytes, drawn after any render already in progress. */
+async function drawTicketPng(data: WebsiteTicketData): Promise<ArrayBuffer> {
+  const fonts = await loadFonts();
+  const run = renderQueue.then(async () => {
+    const res = new ImageResponse(<WebsiteTicketCard d={data} />, {
+      width: TICKET_IMAGE_WIDTH,
+      height: websiteTicketHeight(data),
+      fonts,
+    });
+    return res.arrayBuffer();
+  });
+  renderQueue = run.catch(() => undefined);
+  return run;
+}
+
 /** The ticket as a PNG response. */
 export async function renderTicketImage(data: WebsiteTicketData, headers?: Record<string, string>) {
-  return new ImageResponse(<WebsiteTicketCard d={data} />, {
-    width: TICKET_IMAGE_WIDTH,
-    height: websiteTicketHeight(data),
-    fonts: await loadFonts(),
-    headers,
-  });
+  const png = await drawTicketPng(data);
+  return new Response(png, { headers: { 'Content-Type': 'image/png', ...(headers ?? {}) } });
 }
 
 /** The ticket as PNG bytes (for email attachments), or null if it does not exist. */
