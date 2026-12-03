@@ -8,7 +8,11 @@
  * satori only does flexbox and inline styles.
  */
 
-export const S = 3;
+/**
+ * 2x: sharp on phones and in email, with a 336px QR code that scans easily, while keeping the
+ * render well inside Cloudflare Workers' memory and CPU limits (3x ran out of memory).
+ */
+export const S = 2;
 const CARD = 340;
 const FRAME = 12;
 export const TICKET_IMAGE_WIDTH = (CARD + FRAME * 2) * S;

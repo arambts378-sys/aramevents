@@ -33,11 +33,15 @@ function saveBytes(bytes: Uint8Array, name: string, type: string) {
 
 export { saveBytes as saveDownload };
 
+/** Tries before giving up on the server image (a busy server can refuse a moment) */
+const RETRY_DELAYS_MS = [1500, 4000];
+
 export function TicketImageView({
   imageUrl,
   registrationNumber,
   label,
   brand,
+  fallback,
 }: {
   imageUrl: string;
   registrationNumber: string;
@@ -45,9 +49,21 @@ export function TicketImageView({
   label?: string | null;
   /** The event's colour for the download button */
   brand?: string;
+  /** Shown instead when the image cannot load at all: the same ticket drawn in the browser */
+  fallback?: React.ReactNode;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  // A fresh address for each retry, so the browser asks the server again instead of reusing the error.
+  const src = attempt ? `${imageUrl}&try=${attempt}` : imageUrl;
+  const onImageError = () => {
+    if (attempt < RETRY_DELAYS_MS.length) {
+      setTimeout(() => setAttempt((n) => n + 1), RETRY_DELAYS_MS[attempt]);
+    } else {
+      setFailed(true);
+    }
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,13 +71,16 @@ export function TicketImageView({
     setBusy(true);
     setError(null);
     try {
-      saveBytes(await fetchTicketImage(imageUrl), ticketFileName(registrationNumber, label), 'image/png');
+      saveBytes(await fetchTicketImage(src), ticketFileName(registrationNumber, label), 'image/png');
     } catch {
       setError('The ticket could not be downloaded. Use Print / PDF instead.');
     } finally {
       setBusy(false);
     }
   };
+
+  // The image could not load even after retrying: show the same ticket drawn in the browser.
+  if (failed && fallback) return <>{fallback}</>;
 
   return (
     <div className="flex w-full flex-col items-center">
@@ -73,10 +92,11 @@ export function TicketImageView({
         )}
         {/* eslint-disable-next-line @next/next/no-img-element -- server-drawn ticket image */}
         <img
-          src={imageUrl}
+          key={src}
+          src={src}
           alt={`Ticket ${registrationNumber}${label ? `, ${label}` : ''}`}
           onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
+          onError={onImageError}
           className={`h-auto w-full ${loaded ? '' : 'absolute inset-0 opacity-0'}`}
         />
         {failed && (

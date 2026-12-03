@@ -427,13 +427,20 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                       const used = new Set<string>();
                       for (const t of all) {
                         if (!t.qrToken) continue;
-                        // The same ticket image the email and WhatsApp carry; drawn here only as a fallback.
-                        const file = t.imageUrl
-                          ? { name: ticketFileName(t.registration_number, t.seatLabel), bytes: await fetchTicketImage(t.imageUrl) }
-                          : await renderTicketPng(
-                              { ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName },
-                              { accent, backdrop },
-                            );
+                        // The same ticket image the email and WhatsApp carry; drawn here if the server image fails.
+                        const drawHere = () =>
+                          renderTicketPng(
+                            { ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName },
+                            { accent, backdrop },
+                          );
+                        let file: { name: string; bytes: Uint8Array };
+                        try {
+                          file = t.imageUrl
+                            ? { name: ticketFileName(t.registration_number, t.seatLabel), bytes: await fetchTicketImage(t.imageUrl) }
+                            : await drawHere();
+                        } catch {
+                          file = await drawHere();
+                        }
                         let name = file.name;
                         for (let n = 2; used.has(name); n++) name = file.name.replace(/\.png$/, `-${n}.png`);
                         used.add(name);
@@ -472,7 +479,20 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
               </div>
               {successData.tickets.map((t) =>
                 t.imageUrl ? (
-                  <TicketImageView key={t.registration_number} imageUrl={t.imageUrl} registrationNumber={t.registration_number} label={t.seatLabel} brand={accent} />
+                  <TicketImageView
+                    key={t.registration_number}
+                    imageUrl={t.imageUrl}
+                    registrationNumber={t.registration_number}
+                    label={t.seatLabel}
+                    brand={accent}
+                    fallback={
+                      <TicketTemplate
+                        data={{ ...ticketData, registration: { registrationNumber: t.registration_number }, rawToken: t.qrToken, ticketName: t.seatLabel || ticketData.ticketName }}
+                        accent={accent}
+                        backdrop={backdrop}
+                      />
+                    }
+                  />
                 ) : (
                   <TicketTemplate
                     key={t.registration_number}
@@ -492,6 +512,13 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                   registrationNumber={successData.tickets[0].registration_number}
                   label={successData.tickets[0].seatLabel || ticketData.ticketName}
                   brand={accent}
+                  fallback={
+                    <TicketTemplate
+                      data={successData.tickets[0].seatLabel ? { ...ticketData, ticketName: successData.tickets[0].seatLabel } : ticketData}
+                      accent={accent}
+                      backdrop={backdrop}
+                    />
+                  }
                 />
               ) : (
                 <TicketTemplate
