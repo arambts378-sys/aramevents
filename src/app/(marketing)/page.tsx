@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Hero } from '@/components/marketing/Hero';
+import { LiveEventsSection } from '@/components/marketing/LiveEventsSection';
 import { ConnectedPlatformSection } from '@/components/marketing/ConnectedPlatformSection';
 import { CreateEventSection } from '@/components/marketing/CreateEventSection';
 import { EventOperationsSection } from '@/components/marketing/EventOperationsSection';
@@ -18,10 +19,14 @@ export const metadata: Metadata = {
   },
 };
 
+// The live events section reads the current list, so a newly published event shows up straight away.
+export const dynamic = 'force-dynamic';
+
 export default function MarketingHomepage() {
   return (
     <div className="min-h-screen bg-ds-canvas font-sans antialiased text-ds-ink selection:bg-ds-accent selection:text-white">
       <Hero />
+      <LiveEventsSection />
       <ConnectedPlatformSection />
       <CreateEventSection />
       <EventOperationsSection />
