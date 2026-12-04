@@ -267,6 +267,8 @@ export function ConcertInfo({ event, section }: SectionProps) {
   // The hero already shows date, time and venue; this strip answers "how do I get in?"
   const items = [
     from && { icon: 'sell', label: 'Tickets', value: from },
+    // When the gates open (set in the event info section, e.g. "4 pm")
+    str(c.gatesOpen) && { icon: 'door_open', label: 'Gates open', value: str(c.gatesOpen) as string },
     onSale.length > 0 && {
       icon: 'event_seat',
       label: 'Seating',
