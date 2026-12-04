@@ -25,7 +25,8 @@ const ZOOM_SEATS = [20, 28];
 const PHONE_WIDTH = 768;
 
 const gapFor = (seat: number) => Math.max(2, Math.round(seat / 7));
-const ROW_LETTER = 22;
+/** Rows have no letters or numbers on screen, so nothing is reserved beside the seats */
+const ROW_LETTER = 0;
 
 /** The biggest seat size at which every seat of a row fits in `width` px. */
 function fitSeat(section: SeatSection, width: number) {
@@ -259,7 +260,7 @@ export function SeatPicker({ eventId, seatMap, tickets, selected, onChange, hold
             </p>
             <div className="flex items-center gap-2">
               <span className="hidden text-[12px] text-on-surface-variant sm:inline">
-                {edges.left || edges.right ? 'Drag or use the arrows to see more seats' : `Rows A to ${rowLabel(active.rows)} · zoom in for bigger seats`}
+                {edges.left || edges.right ? 'Drag or use the arrows to see more seats' : 'Zoom in for bigger seats'}
               </span>
               <div className="flex items-center gap-1" role="group" aria-label="Seat size">
                 <button
@@ -436,11 +437,9 @@ const Row = memo(function Row({
   onToggle: (key: string) => void;
 }) {
   const label = rowLabel(row);
-  // Row letters stay pinned to both edges while the seats scroll under them.
-  const rowLetter = 'sticky z-10 flex w-[22px] shrink-0 items-center justify-center self-stretch bg-surface text-[12px] font-bold text-on-surface-variant';
+  // `label` is only used in each seat's accessible name; no row letters are drawn.
   return (
     <div className="flex items-center" style={{ gap: gapFor(seat) }}>
-      <span className={`${rowLetter} left-0`}>{label}</span>
       {Array.from({ length: section.seatsPerRow }, (_, i) => {
         const number = i + 1;
         const key = seatKey(section, row, number);
@@ -471,7 +470,6 @@ const Row = memo(function Row({
           />
         );
       })}
-      <span className={`${rowLetter} right-0`}>{label}</span>
     </div>
   );
 });
