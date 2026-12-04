@@ -216,32 +216,34 @@ export async function completeTicketRegistration(
       // Same rule as single tickets: Aram's email for paid bookings, or when the event has no email integration.
       combinedEmail = Boolean(person.payment_order_id) || !integration;
     }
-    const delivered = [];
-    for (const booking of bookings) {
-      delivered.push({ booking, ...(await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl, skipEmail: combinedEmail })) });
-    }
-    const first = delivered[0];
-
-    let combinedSent = false;
-    if (combinedEmail) {
-      combinedSent = await sendBookingTicketsEmail({
+    // The combined booking email is not queued behind the WhatsApp sends (each waits for its ticket
+    // picture, which takes a while): both run at once, so the email is never cut off.
+    const sendEmail = async () => {
+      if (!combinedEmail) return;
+      const sent = await sendBookingTicketsEmail({
         eventId,
-        tickets: delivered.map((d) => ({ registrationId: d.booking.registration_id, qrToken: d.qrToken })),
+        tickets: tickets.map((d) => ({ registrationId: d.booking.registration_id, qrToken: d.qrToken })),
         invoiceUrl,
       });
-      if (!combinedSent) {
+      if (!sent) {
         await recordPlatformActivity({
           workspaceId: await resolveActivityWorkspace(eventId),
           action: 'integration.delivery_failed',
           resourceType: 'registration',
-          resourceId: first.booking.registration_id,
+          resourceId: tickets[0].booking.registration_id,
           outcome: 'failure',
           errorCode: 'EMAIL_DELIVERY_FAILED',
           correlationId: getActivityCorrelationId(),
-          metadata: { provider: 'email', eventType: 'qr_delivery', tickets: delivered.length },
+          metadata: { provider: 'email', eventType: 'qr_delivery', tickets: tickets.length },
         });
       }
-    }
+    };
+    const sendEach = async () => {
+      for (const booking of bookings) {
+        await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl, skipEmail: combinedEmail });
+      }
+    };
+    await Promise.allSettled([sendEmail(), sendEach()]);
   };
   try {
     after(notify);
