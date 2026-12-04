@@ -139,6 +139,10 @@ export async function deliverBookingTickets(input: {
       const invoiceUrl = inv?.access_token ? `/invoices/${inv.access_token}` : null;
       if (!(await claim(lead, 'email'))) {
         result.email = await busyReason(lead, 'email');
+        // The booking's email already went: the other tickets are done too.
+        if (result.email === 'already_sent') {
+          for (const t of ordered) if (t.registrationId !== lead) await finish(t.registrationId, 'email', true);
+        }
         return;
       }
       const sent =
