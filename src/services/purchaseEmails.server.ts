@@ -5,7 +5,6 @@ import { SITE_URL, SUPPORT_EMAIL } from '@/lib/site';
 import { formatPaiseToINR } from '@/services/ticketService';
 import { sendTransactionalEmail } from '@/services/organizerMailer';
 import { qrCredentialsService } from '@/services/qrCredentials';
-import { storedTicketPng } from '@/lib/tickets/renderTicketImage.server';
 import { ticketImageUrl } from '@/lib/whatsapp/ticketImageLink';
 
 /** Ticket pictures linked from an email keep working for a year. */
@@ -14,14 +13,14 @@ const EMAIL_IMAGE_TTL_SECONDS = 365 * 24 * 60 * 60;
 type EmailPicture = { kind: 'ticket' | 'qr'; base64?: string; url?: string };
 
 /**
- * The ticket picture for an email: the same ticket image the site shows and WhatsApp sends. Inline
- * when it is already drawn and stored; otherwise linked from the site, which draws it when the
- * email is opened (never drawn while sending, see storedTicketPng). The bare QR code only if no link
- * can be made.
+ * The ticket picture for an email: the same ticket image the site shows and WhatsApp sends, linked
+ * from the site (a signed link, valid a year), which draws it when the email is opened.
+ *
+ * Nothing is loaded, drawn or encoded here: that work per ticket (a QR code each, to find the stored
+ * picture) pushed a many-ticket booking's email past the Worker's CPU limit, and the email was
+ * killed every time. A link costs one HMAC. The bare QR code only if no link can be made.
  */
 async function ticketPicture(eventId: string, registrationId: string, token: string, qrWidth: number): Promise<EmailPicture> {
-  const stored = await storedTicketPng({ eventId, registrationId, token });
-  if (stored) return { kind: 'ticket', base64: Buffer.from(stored).toString('base64') };
   const url = ticketImageUrl(SITE_URL, { eventId, registrationId, token }, Date.now(), EMAIL_IMAGE_TTL_SECONDS);
   if (url) return { kind: 'ticket', url };
   const qr = await QRCode.toDataURL(token, { errorCorrectionLevel: 'H', margin: 1, width: qrWidth });
@@ -145,7 +144,7 @@ export function buildTicketEmail(d: TicketEmailData) {
   const qr = d.picture === 'ticket'
     ? `<div style="text-align:center;margin:20px 0 8px">
         <img src="${esc(d.pictureSrc || 'cid:ticket-qr')}" width="340" alt="Your ticket ${esc(d.registrationNumber)}" style="display:inline-block;width:100%;max-width:340px;height:auto;border-radius:14px">
-        <div style="color:${MUTED};font-size:12px;margin-top:8px">This is your ticket: show its QR code at the entrance.${d.pictureSrc ? '' : ' It is also attached to this email.'}</div>
+        <div style="color:${MUTED};font-size:12px;margin-top:8px">This is your ticket: show its QR code at the entrance.${d.pictureSrc ? ` Not showing? <a href="${esc(d.pictureSrc)}" style="color:${BRAND}">Open your ticket</a>.` : ' It is also attached to this email.'}</div>
       </div>`
     : d.picture === 'qr'
     ? `<div style="text-align:center;margin:20px 0 8px">
@@ -295,6 +294,7 @@ export function buildBookingTicketsEmail(d: BookingTicketsEmailData) {
         ? `<div style="margin-top:18px;text-align:center">
         <div style="font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:${MUTED};margin-bottom:8px">Ticket ${i + 1} of ${count}${t.seat ? ` · ${esc(t.seat)}` : ''}</div>
         <img src="${esc(t.src || `cid:${t.qrCid}`)}" width="340" alt="Ticket ${esc(t.registrationNumber)}${t.seat ? `, ${esc(t.seat)}` : ''}" style="display:inline-block;width:100%;max-width:340px;height:auto;border-radius:14px">
+        ${t.src ? `<div style="font-size:12px;margin-top:6px"><a href="${esc(t.src)}" style="color:${BRAND}">Open ticket ${esc(t.registrationNumber)}</a></div>` : ''}
       </div>`
         : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border:1px solid ${LINE};border-radius:14px">
         <tr>

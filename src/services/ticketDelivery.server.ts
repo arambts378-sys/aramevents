@@ -24,8 +24,11 @@ export interface BookingDeliveryResult {
   email: ChannelOutcome;
 }
 
-/** How long a claim lasts before another sender may take over (a sender that was cut off). */
-const LEASE_SECONDS = 45;
+/**
+ * How long a claim lasts before another sender may take over (a sender that was cut off). Short, so
+ * a killed sender delays a ticket by seconds, not minutes; one send takes about a second.
+ */
+const LEASE_SECONDS = 20;
 
 async function claim(registrationId: string, channel: 'whatsapp' | 'email') {
   const { data, error } = await createAdminClient().rpc('claim_ticket_delivery', {
@@ -88,22 +91,29 @@ export async function deliverBookingTickets(input: {
   tickets: { registrationId: string; qrToken?: string | null }[];
   /** Send Aram's ticket email (see usesAramEmail) */
   email: boolean;
+  /**
+   * Which sends to do (default both). The confirmation page asks for each ticket's WhatsApp and the
+   * booking email in separate requests, so each request stays small and they all run at once.
+   */
+  channels?: ('whatsapp' | 'email')[];
 }): Promise<BookingDeliveryResult> {
   const { eventId } = input;
   const tickets = input.tickets.filter((t): t is { registrationId: string; qrToken: string } => Boolean(t.qrToken));
   const result: BookingDeliveryResult = { whatsapp: {}, email: input.email && tickets.length ? 'failed' : 'skipped' };
   if (!tickets.length) return result;
+  const channels = input.channels ?? ['whatsapp', 'email'];
 
   const sendWhatsApp = async () => {
     if (!whatsappTicketsEnabled()) {
       for (const t of tickets) result.whatsapp[t.registrationId] = 'skipped';
       return;
     }
-    for (const t of tickets) {
+    // Every ticket's message at once: one after another, the 8th ticket waited for the first 7.
+    await Promise.all(tickets.map(async (t) => {
       try {
         if (!(await claim(t.registrationId, 'whatsapp'))) {
           result.whatsapp[t.registrationId] = await busyReason(t.registrationId, 'whatsapp');
-          continue;
+          return;
         }
         let outcome = await sendTicketWhatsApp({ eventId, registrationId: t.registrationId, qrToken: t.qrToken });
         if (outcome === 'failed') outcome = await sendTicketWhatsApp({ eventId, registrationId: t.registrationId, qrToken: t.qrToken });
@@ -116,7 +126,7 @@ export async function deliverBookingTickets(input: {
         console.error('[ticket-delivery] whatsapp', (error as Error)?.message);
         result.whatsapp[t.registrationId] = 'failed';
       }
-    }
+    }));
   };
 
   const sendEmail = async () => {
@@ -160,6 +170,10 @@ export async function deliverBookingTickets(input: {
     }
   };
 
-  await Promise.allSettled([sendWhatsApp(), sendEmail()]);
+  await Promise.allSettled([
+    channels.includes('whatsapp') ? sendWhatsApp() : Promise.resolve(),
+    channels.includes('email') ? sendEmail() : Promise.resolve(),
+  ]);
+  if (!channels.includes('email')) result.email = 'skipped';
   return result;
 }
