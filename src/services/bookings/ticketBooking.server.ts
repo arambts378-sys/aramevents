@@ -1,4 +1,5 @@
 import 'server-only';
+import { after } from 'next/server';
 
 import { registrationsService } from '@/services/registrations';
 import { processRegistrationIntegrationJobs } from '@/services/integrations/processor';
@@ -183,45 +184,68 @@ export async function completeTicketRegistration(
     });
   }
 
-  // 3. QR code, email and WhatsApp for every ticket. A booking of several tickets gets ONE email
-  //    with all of them (each with its own QR code), sent below, instead of one email per ticket.
-  let combinedEmail = false;
-  if (bookings.length > 1 && !alreadyBooked) {
-    const { data: integration } = await createAdminClient()
-      .from('event_integrations')
-      .select('provider')
-      .eq('event_id', eventId)
-      .eq('provider', 'email')
-      .eq('is_active', true)
-      .maybeSingle();
-    // Same rule as single tickets: Aram's email for paid bookings, or when the event has no email integration.
-    combinedEmail = Boolean(person.payment_order_id) || !integration;
-  }
-  const delivered = [];
-  for (const booking of bookings) {
-    delivered.push({ booking, ...(await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl, skipEmail: combinedEmail })) });
-  }
-  const first = delivered[0];
+  // 3. Every ticket gets its QR code now. Sending them (one email for the whole booking, one
+  //    WhatsApp per ticket) takes several seconds, so it runs after the response: Razorpay's
+  //    server notice hangs up after a few seconds, and that cancelled the work half way (no email).
+  const tickets = await Promise.all(
+    bookings.map(async (booking) => {
+      let qrToken: string | undefined;
+      try {
+        qrToken = (await qrCredentialsService.ticketToken(eventId, booking.registration_id)) ?? undefined;
+      } catch (error) {
+        console.error('QR ticket generation failed', error);
+      }
+      return { booking, qrToken };
+    }),
+  );
+  const first = tickets[0];
+  const wantsWhatsApp = isWhatsAppOptIn(person.whatsapp_opt_in);
 
-  let combinedSent = false;
-  if (combinedEmail) {
-    combinedSent = await sendBookingTicketsEmail({
-      eventId,
-      tickets: delivered.map((d) => ({ registrationId: d.booking.registration_id, qrToken: d.qrToken })),
-      invoiceUrl,
-    });
-    if (!combinedSent) {
-      await recordPlatformActivity({
-        workspaceId: await resolveActivityWorkspace(eventId),
-        action: 'integration.delivery_failed',
-        resourceType: 'registration',
-        resourceId: first.booking.registration_id,
-        outcome: 'failure',
-        errorCode: 'EMAIL_DELIVERY_FAILED',
-        correlationId: getActivityCorrelationId(),
-        metadata: { provider: 'email', eventType: 'qr_delivery', tickets: delivered.length },
-      });
+  const notify = async () => {
+    let combinedEmail = false;
+    if (bookings.length > 1 && !alreadyBooked) {
+      const { data: integration } = await createAdminClient()
+        .from('event_integrations')
+        .select('provider')
+        .eq('event_id', eventId)
+        .eq('provider', 'email')
+        .eq('is_active', true)
+        .maybeSingle();
+      // Same rule as single tickets: Aram's email for paid bookings, or when the event has no email integration.
+      combinedEmail = Boolean(person.payment_order_id) || !integration;
     }
+    const delivered = [];
+    for (const booking of bookings) {
+      delivered.push({ booking, ...(await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl, skipEmail: combinedEmail })) });
+    }
+    const first = delivered[0];
+
+    let combinedSent = false;
+    if (combinedEmail) {
+      combinedSent = await sendBookingTicketsEmail({
+        eventId,
+        tickets: delivered.map((d) => ({ registrationId: d.booking.registration_id, qrToken: d.qrToken })),
+        invoiceUrl,
+      });
+      if (!combinedSent) {
+        await recordPlatformActivity({
+          workspaceId: await resolveActivityWorkspace(eventId),
+          action: 'integration.delivery_failed',
+          resourceType: 'registration',
+          resourceId: first.booking.registration_id,
+          outcome: 'failure',
+          errorCode: 'EMAIL_DELIVERY_FAILED',
+          correlationId: getActivityCorrelationId(),
+          metadata: { provider: 'email', eventType: 'qr_delivery', tickets: delivered.length },
+        });
+      }
+    }
+  };
+  try {
+    after(notify);
+  } catch {
+    // Not inside a request (scripts, tests): send now.
+    await notify();
   }
 
   return {
@@ -229,20 +253,19 @@ export async function completeTicketRegistration(
     registration_id: first.booking.registration_id,
     registration_number: first.booking.registration_number,
     qrToken: first.qrToken,
-    emailQueued: combinedEmail || delivered.some((d) => d.emailQueued),
-    emailDeliveryFailed: combinedEmail ? !combinedSent : delivered.some((d) => d.emailDeliveryFailed),
-    whatsappSent: delivered.length > 0 && delivered.every((d) => d.whatsappSent),
+    // Sent in the background right after this; failures are logged and can be resent by the organizer.
+    emailQueued: true,
+    emailDeliveryFailed: false,
+    whatsappSent: wantsWhatsApp,
     invoiceUrl,
-    tickets: delivered.map((d) => ({
+    tickets: tickets.map((d) => ({
       registration_id: d.booking.registration_id,
       registration_number: d.booking.registration_number,
       qrToken: d.qrToken,
       // No row or seat on tickets: the page and downloads use the ticket type instead.
       seatLabel: undefined,
       // The ticket image (same picture as the email and WhatsApp), as a signed link on this site.
-      imageUrl: d.qrToken
-        ? ticketImageUrl('', { eventId, registrationId: d.booking.registration_id, token: d.qrToken })
-        : null,
+      imageUrl: d.qrToken ? ticketImageUrl('', { eventId, registrationId: d.booking.registration_id, token: d.qrToken }) : null,
     })),
   };
 }
