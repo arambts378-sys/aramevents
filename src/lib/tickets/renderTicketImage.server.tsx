@@ -163,6 +163,21 @@ async function drawFreshTicketPng(data: WebsiteTicketData): Promise<ArrayBuffer>
   }
 }
 
+/**
+ * The ticket's picture if it was already drawn and stored, else null. Never draws: drawing needs
+ * a lot of memory, and doing it inside the request that sends tickets got that request killed.
+ */
+export async function storedTicketPng(input: { eventId: string; registrationId: string; token: string }): Promise<Uint8Array | null> {
+  try {
+    const data = await loadTicketImageData(input);
+    if (!data) return null;
+    const { data: hit } = await createAdminClient().storage.from(CACHE_BUCKET).download(cachePath(data));
+    return hit ? new Uint8Array(await hit.arrayBuffer()) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The ticket as a PNG response. */
 export async function renderTicketImage(data: WebsiteTicketData, headers?: Record<string, string>) {
   const png = await drawTicketPng(data);
