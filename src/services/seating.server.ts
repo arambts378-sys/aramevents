@@ -1,6 +1,6 @@
 import 'server-only';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { parseSeatMap, seatKeysFrom, type SeatMap } from '@/lib/seating/seatMap';
+import { parseSeatMap, pickSeats, seatKeysFrom, type SeatMap } from '@/lib/seating/seatMap';
 
 /*
  * Reserved seating on the server: which seats are taken, holding seats while a buyer pays, and
@@ -143,4 +143,47 @@ export async function seatsForOrder(eventId: string, orderId: string, email: str
     })
     .filter((s) => s.seat_key);
   return seats.length ? seats : null;
+}
+
+/** The most tickets one booking can hold at once: a sanity bound far above any real group. */
+const MAX_QUANTITY = 1000;
+
+export type AutoHoldResult = { ok: true; seatKeys: string[]; heldUntil: string } | { ok: false; error: string; left?: number };
+
+/**
+ * Holds `quantity` seats in a tier for a buyer who only chose a tier and how many tickets. The
+ * seats are picked here (kept together when possible) and held exactly like seats picked by hand,
+ * so every ticket still gets its own seat, ID and QR code and no seat is sold twice.
+ */
+export async function autoHoldSeats(input: {
+  eventId: string;
+  ticketTypeId: string;
+  quantity: unknown;
+  holdToken: unknown;
+  minutes?: number;
+}): Promise<AutoHoldResult> {
+  const quantity = Number(input.quantity);
+  if (!Number.isInteger(quantity) || quantity < 1) return { ok: false, error: 'Choose how many tickets you need.' };
+  if (quantity > MAX_QUANTITY) return { ok: false, error: `You can book up to ${MAX_QUANTITY} tickets at a time.` };
+  if (typeof input.holdToken !== 'string' || !/^[A-Za-z0-9-]{16,64}$/.test(input.holdToken)) {
+    return { ok: false, error: 'Please reload the page and choose your tickets again.' };
+  }
+  const map = await loadSeatMap(input.eventId);
+  const section = map?.sections.find((s) => s.ticketTypeId === input.ticketTypeId);
+  if (!map || !section) return { ok: false, error: 'This ticket is not available for booking.' };
+
+  // Another buyer can take a seat between picking and holding it: pick again a few times.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const status = await seatStatus(input.eventId, input.holdToken);
+    const taken = new Set(status.taken);
+    const picked = pickSeats(section, taken, quantity);
+    if (!picked) {
+      const left = section.rows * section.seatsPerRow - [...taken].filter((k) => k.startsWith(`${section.code}-`)).length;
+      return { ok: false, left: Math.max(0, left), error: left > 0 ? `Only ${left} ${left === 1 ? 'ticket is' : 'tickets are'} left in this tier.` : 'This tier is sold out.' };
+    }
+    const held = await holdSeats({ eventId: input.eventId, ticketTypeId: input.ticketTypeId, seatKeys: picked, holdToken: input.holdToken, minutes: input.minutes });
+    if (held.ok) return { ok: true, seatKeys: picked, heldUntil: held.heldUntil };
+    if (!held.taken) return { ok: false, error: held.error };
+  }
+  return { ok: false, error: 'Many people are booking right now. Please try again.' };
 }
