@@ -216,10 +216,20 @@ export async function completeTicketRegistration(
       // Same rule as single tickets: Aram's email for paid bookings, or when the event has no email integration.
       combinedEmail = Boolean(person.payment_order_id) || !integration;
     }
-    // The combined booking email is not queued behind the WhatsApp sends (each waits for its ticket
-    // picture, which takes a while): both run at once, so the email is never cut off.
+    // Each ticket picture is drawn once, one after another, and stored; the email and the WhatsApp
+    // messages then reuse the stored pictures. WhatsApp for a ticket goes as soon as its picture is
+    // ready, and the email as soon as all are, so nothing waits on anything it does not need.
+    let drawing: Promise<void> = Promise.resolve();
+    const pictureReady = tickets.map((t) => {
+      drawing = drawing.then(async () => {
+        if (alreadyBooked || !t.qrToken) return;
+        await ticketImagePng({ eventId, registrationId: t.booking.registration_id, token: t.qrToken }).catch(() => null);
+      });
+      return drawing;
+    });
     const sendEmail = async () => {
       if (!combinedEmail) return;
+      await Promise.all(pictureReady);
       const sent = await sendBookingTicketsEmail({
         eventId,
         tickets: tickets.map((d) => ({ registrationId: d.booking.registration_id, qrToken: d.qrToken })),
@@ -239,7 +249,8 @@ export async function completeTicketRegistration(
       }
     };
     const sendEach = async () => {
-      for (const booking of bookings) {
+      for (const [i, booking] of bookings.entries()) {
+        await pictureReady[i];
         await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl, skipEmail: combinedEmail });
       }
     };
