@@ -53,6 +53,7 @@ const stubs: Record<string, unknown> = {
   'server-only': {},
   '@/lib/supabase/admin': { createAdminClient: () => ({ from: () => query() }) },
   '@/services/purchaseEmails.server': { eventWhen: () => '' },
+  '@/lib/tickets/prepareTicketImage.server': { prepareTicketImage: async () => true },
 };
 const moduleWithLoad = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
 const realLoad = moduleWithLoad._load;

@@ -1,6 +1,7 @@
 import 'server-only';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { ticketImageUrl } from '@/lib/whatsapp/ticketImageLink';
+import { prepareTicketImage } from '@/lib/tickets/prepareTicketImage.server';
 import { eventWhen } from '@/services/purchaseEmails.server';
 import { defaultTemplateLanguage, sendWhatsAppTemplate, whatsappProvider } from '@/lib/whatsapp/provider';
 
@@ -114,6 +115,12 @@ export async function sendTicketWhatsApp(input: {
       token: input.qrToken,
     });
     if (!imageUrl) throw new Error('No signing secret set, so the ticket image link cannot be made');
+    // Draw and store the picture first: Meta downloads it after accepting the message, and a failed
+    // download loses the message without telling us. Not ready means try again later, not send.
+    if (!(await prepareTicketImage(imageUrl))) {
+      console.error('[whatsapp] ticket image not ready, not sending yet', { registration: input.registrationId });
+      return 'failed';
+    }
 
     // "Tier 1 (ARAM-REG-…)": the ticket type and its own ticket ID, no seat number.
     const typeName = (reg.metadata as { ticket_type_name?: string } | null)?.ticket_type_name;

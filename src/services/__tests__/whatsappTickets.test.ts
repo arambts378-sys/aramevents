@@ -23,6 +23,7 @@ const stubs: Record<string, unknown> = {
     }),
   },
   '@/services/purchaseEmails.server': { eventWhen: () => 'Sun, 20 December 2026, 6:30 am' },
+  '@/lib/tickets/prepareTicketImage.server': { prepareTicketImage: async () => true },
 };
 const moduleWithLoad = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
 const realLoad = moduleWithLoad._load;
