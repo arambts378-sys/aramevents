@@ -84,7 +84,8 @@ export async function loadTicketImageData(input: { eventId: string; registration
   return {
     type: event.type || 'Event',
     eventName: event.name || 'Event ticket',
-    ticketName: metadata.seat_label || metadata.ticket_type_name || ticketType?.name || null,
+    // Tickets show the ticket type only (no row or seat number)
+    ticketName: metadata.ticket_type_name || ticketType?.name || null,
     monthShort: validStart ? start!.toLocaleDateString('en-IN', { month: 'short' }) : 'TBA',
     dayNum: validStart ? String(start!.getDate()) : '–',
     dateLine: endLabel ? `${dateLabel} – ${endLabel}` : dateLabel,

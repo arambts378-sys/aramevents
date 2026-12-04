@@ -230,7 +230,7 @@ export async function sendTicketEmail(input: {
       venue: event.location,
       registrationNumber: reg.registration_number,
       ticketName: metadata.ticket_type_name ?? null,
-      seat: metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null,
+      seat: null,
       picture: picture?.kind ?? null,
       invoice,
     });
@@ -382,7 +382,7 @@ export async function sendBookingTicketsEmail(input: {
       const reg = byId.get(t.registrationId);
       if (!reg) continue;
       const metadata = (reg.metadata ?? {}) as { ticket_type_name?: string; seat_section?: string; seat_row?: string; seat_number?: number };
-      const seat = metadata.seat_row && metadata.seat_number ? `Row ${metadata.seat_row} · Seat ${metadata.seat_number}` : null;
+      const seat: string | null = null; // tickets carry no seat number
       let qrCid: string | null = null;
       let pictureKind: 'ticket' | 'qr' | null = null;
       const token = await qrTokenFor(input.eventId, t.registrationId, t.qrToken);
@@ -390,9 +390,8 @@ export async function sendBookingTicketsEmail(input: {
         qrCid = `ticket-qr-${i + 1}`;
         const picture = await ticketPicture(input.eventId, t.registrationId, token, 300);
         pictureKind = picture.kind;
-        // Named after the seat, so the buyer can forward each guest their own ticket.
-        const label = seat ? `${seat.replace(/[^A-Za-z0-9]+/g, '-')}-` : '';
-        const name = `ticket-${label}${reg.registration_number}.png`;
+        // Named by ticket number, so the buyer can forward each guest their own ticket.
+        const name = `ticket-${reg.registration_number}.png`;
         images.push({ cid: qrCid, name, mimeType: 'image/png', contentBase64: picture.base64 });
         // The ticket image is already in the email (and can be saved from it); attach only bare QR codes.
         if (picture.kind === 'qr') attachments.push({ name, mimeType: 'image/png', contentBase64: picture.base64 });

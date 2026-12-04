@@ -75,6 +75,16 @@ export function Navbar() {
           </Link>
         </div>
 
+        {/* Phones: Live events stays one tap away instead of hiding in the menu */}
+        <Link
+          href="/live-events"
+          onClick={closeMobileMenu}
+          className="ml-auto mr-1 flex items-center gap-1.5 rounded-full bg-ds-accent px-3.5 py-2 text-[13px] font-bold text-white shadow-sm active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ds-accent focus-visible:ring-offset-2 md:hidden"
+        >
+          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">confirmation_number</span>
+          Live events
+        </Link>
+
         {/* Mobile Menu Toggle Button */}
         <button
           type="button"

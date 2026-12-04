@@ -119,3 +119,34 @@ export function seatMapForTickets(value: unknown, ticketIds: string[]): SeatMap 
   const sections = map.sections.filter((s) => known.has(s.ticketTypeId));
   return sections.length ? { ...map, sections } : null;
 }
+
+/**
+ * Picks `quantity` free seats in a tier for a buyer who only chooses how many tickets they want.
+ * Seats next to each other in one row are preferred (the first row that has room); otherwise the
+ * first free seats from the front. Returns null when the tier has fewer free seats than asked.
+ */
+export function pickSeats(section: SeatSection, taken: ReadonlySet<string>, quantity: number): string[] | null {
+  if (!Number.isInteger(quantity) || quantity < 1) return null;
+  const free: string[] = [];
+  if (quantity <= section.seatsPerRow) {
+    for (let row = 1; row <= section.rows; row++) {
+      let run: string[] = [];
+      for (let seat = 1; seat <= section.seatsPerRow; seat++) {
+        const key = seatKey(section, row, seat);
+        if (taken.has(key)) {
+          run = [];
+          continue;
+        }
+        run.push(key);
+        if (run.length === quantity) return run;
+      }
+    }
+  }
+  for (let row = 1; row <= section.rows && free.length < quantity; row++) {
+    for (let seat = 1; seat <= section.seatsPerRow && free.length < quantity; seat++) {
+      const key = seatKey(section, row, seat);
+      if (!taken.has(key)) free.push(key);
+    }
+  }
+  return free.length === quantity ? free : null;
+}

@@ -267,20 +267,25 @@ export function ConcertInfo({ event, section }: SectionProps) {
   // The hero already shows date, time and venue; this strip answers "how do I get in?"
   const items = [
     from && { icon: 'sell', label: 'Tickets', value: from },
+    // When the gates open (set in the event info section, e.g. "4 pm")
+    str(c.gatesOpen) && { icon: 'door_open', label: 'Gates open', value: str(c.gatesOpen) as string },
     onSale.length > 0 && {
       icon: 'event_seat',
       label: 'Seating',
       value: onSale.length === 1 ? '1 zone available' : onSale.length + ' zones available',
     },
     { icon: 'qr_code_2', label: 'Entry', value: 'QR e-ticket at the gate' },
-    { icon: 'mark_email_read', label: 'Confirmation', value: 'Instant, by email' },
+    { icon: 'mark_email_read', label: 'Confirmation', value: 'Instant, by email & WhatsApp' },
     str(c.ageLimit) && { icon: 'person', label: 'Age', value: str(c.ageLimit) as string },
   ].filter(Boolean) as { icon: string; label: string; value: string }[];
+  // Up to five facts: one row on wide screens (five across when there are five).
+  const shown = items.slice(0, 5);
+  const wideCols = shown.length >= 5 ? '@min-[64rem]:grid-cols-5' : '@min-[64rem]:grid-cols-4';
 
   return (
     <section className="border-y border-[var(--website-border)] bg-[var(--website-surface)] text-[var(--website-text)]">
-      <div className="mx-auto grid max-w-7xl grid-cols-2 px-5 @min-[40rem]:px-10 @min-[64rem]:grid-cols-4">
-        {items.slice(0, 4).map((it) => (
+      <div className={`mx-auto grid max-w-7xl grid-cols-2 px-5 @min-[40rem]:px-10 ${wideCols}`}>
+        {shown.map((it) => (
           <div key={it.label} className="flex flex-col items-start gap-2.5 py-5 pr-3 @min-[40rem]:flex-row @min-[40rem]:items-center @min-[40rem]:gap-3.5 @min-[40rem]:py-6 @min-[40rem]:pr-4">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--website-primary)_18%,transparent)] text-[var(--website-primary)]">
               <span className="material-symbols-outlined text-[22px]" aria-hidden="true">{it.icon}</span>

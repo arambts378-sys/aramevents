@@ -78,6 +78,13 @@ export function Hero() {
             <span>Explore the platform</span>
             <span className="material-symbols-outlined text-[20px]">tune</span>
           </a>
+          <Link
+            href="/live-events"
+            className="w-full sm:w-auto px-9 py-4 rounded-xl bg-white text-stage-ink hover:bg-white/90 font-bold text-[16px] active:scale-[0.98] transition-all duration-200 flex items-center justify-center gap-2.5 hover:-translate-y-0.5 shadow-lg shadow-black/30"
+          >
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">confirmation_number</span>
+            <span>Live events</span>
+          </Link>
         </div>
 
       </div>
