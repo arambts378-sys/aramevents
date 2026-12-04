@@ -580,7 +580,7 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
 
       <main className="flex-1 px-4 py-8 sm:px-6 sm:py-12">
         {seated && seatMap && event && (
-          <section id="choose-seats" className="mx-auto mb-8 max-w-[1800px] scroll-mt-20">
+          <section id="choose-seats" className="mx-auto mb-8 max-w-[640px] scroll-mt-20">
             <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
               <div>
                 <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-primary">Step 1</p>
