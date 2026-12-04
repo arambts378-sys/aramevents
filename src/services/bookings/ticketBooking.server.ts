@@ -8,9 +8,9 @@ import { qrCredentialsService } from '@/services/qrCredentials';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { refundUnusedTicketPayment } from '@/lib/payments/razorpay';
 import { issueInvoice } from '@/lib/payments/invoices.server';
-import { sendBookingTicketsEmail, sendTicketEmail } from '@/services/purchaseEmails.server';
-import { sendTicketWhatsApp, whatsappTicketsEnabled } from '@/services/whatsappTickets.server';
-import { ticketImagePng } from '@/lib/tickets/renderTicketImage.server';
+import { sendTicketEmail } from '@/services/purchaseEmails.server';
+import { whatsappTicketsEnabled } from '@/services/whatsappTickets.server';
+import { deliverBookingTickets, usesAramEmail } from '@/services/ticketDelivery.server';
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
 import { bookSeats, loadSeatMap, seatsForOrder } from '@/services/seating.server';
 import { seatKeysFrom } from '@/lib/seating/seatMap';
@@ -204,57 +204,22 @@ export async function completeTicketRegistration(
   const wantsWhatsApp = whatsappTicketsEnabled();
 
   const notify = async () => {
-    let combinedEmail = false;
-    if (bookings.length > 1 && !alreadyBooked) {
-      const { data: integration } = await createAdminClient()
-        .from('event_integrations')
-        .select('provider')
-        .eq('event_id', eventId)
-        .eq('provider', 'email')
-        .eq('is_active', true)
-        .maybeSingle();
-      // Same rule as single tickets: Aram's email for paid bookings, or when the event has no email integration.
-      combinedEmail = Boolean(person.payment_order_id) || !integration;
+    const aramEmail = await usesAramEmail(eventId, Boolean(person.payment_order_id));
+    // Free tickets at an event with its own email integration: that integration sends each one.
+    if (!aramEmail && !alreadyBooked) {
+      for (const booking of bookings) {
+        await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl });
+      }
     }
-    // Each ticket picture is drawn once, one after another, and stored; the email and the WhatsApp
-    // messages then reuse the stored pictures. WhatsApp for a ticket goes as soon as its picture is
-    // ready, and the email as soon as all are, so nothing waits on anything it does not need.
-    let drawing: Promise<void> = Promise.resolve();
-    const pictureReady = tickets.map((t) => {
-      drawing = drawing.then(async () => {
-        if (alreadyBooked || !t.qrToken) return;
-        await ticketImagePng({ eventId, registrationId: t.booking.registration_id, token: t.qrToken }).catch(() => null);
-      });
-      return drawing;
+    // WhatsApp for every ticket and Aram's email with all of them. Runs for both finishers of an
+    // order (webhook and browser): claims in the database make sure each goes out once. The
+    // confirmation page asks for the same thing, in case this is cut off after the response.
+    const outcome = await deliverBookingTickets({
+      eventId,
+      tickets: tickets.map((t) => ({ registrationId: t.booking.registration_id, qrToken: t.qrToken })),
+      email: aramEmail,
     });
-    const sendEmail = async () => {
-      if (!combinedEmail) return;
-      await Promise.all(pictureReady);
-      const sent = await sendBookingTicketsEmail({
-        eventId,
-        tickets: tickets.map((d) => ({ registrationId: d.booking.registration_id, qrToken: d.qrToken })),
-        invoiceUrl,
-      });
-      if (!sent) {
-        await recordPlatformActivity({
-          workspaceId: await resolveActivityWorkspace(eventId),
-          action: 'integration.delivery_failed',
-          resourceType: 'registration',
-          resourceId: tickets[0].booking.registration_id,
-          outcome: 'failure',
-          errorCode: 'EMAIL_DELIVERY_FAILED',
-          correlationId: getActivityCorrelationId(),
-          metadata: { provider: 'email', eventType: 'qr_delivery', tickets: tickets.length },
-        });
-      }
-    };
-    const sendEach = async () => {
-      for (const [i, booking] of bookings.entries()) {
-        await pictureReady[i];
-        await deliverTicket(eventId, person, booking, { alreadyBooked, invoiceUrl, skipEmail: combinedEmail });
-      }
-    };
-    await Promise.allSettled([sendEmail(), sendEach()]);
+    console.log('[ticket-delivery] after booking', JSON.stringify(outcome));
   };
   try {
     after(notify);
@@ -387,41 +352,5 @@ async function deliverTicket(
     emailDeliveryFailed = true;
   }
 
-  // Ticket on WhatsApp for every buyer, whenever WhatsApp is set up
-  let whatsappSent = false;
-  if (whatsappTicketsEnabled()) {
-    const supabase = createAdminClient();
-    // Remember it, so the organizer's "Resend ticket" also sends it on WhatsApp.
-    const { data: reg } = await supabase.from('registrations').select('metadata').eq('id', result.registration_id).maybeSingle();
-    await supabase
-      .from('registrations')
-      .update({ metadata: { ...((reg?.metadata as Record<string, unknown>) ?? {}), whatsapp_opt_in: true } })
-      .eq('id', result.registration_id);
-
-    if (alreadyBooked) {
-      // The first finisher of this order already sent it.
-      whatsappSent = true;
-    } else if (qrToken) {
-      // Draw (and store) the ticket picture first, so WhatsApp's download of it is instant, then
-      // send; one retry, so a single hiccup does not leave a ticket unsent.
-      await ticketImagePng({ eventId, registrationId: result.registration_id, token: qrToken }).catch(() => null);
-      let outcome = await sendTicketWhatsApp({ eventId, registrationId: result.registration_id, qrToken });
-      if (outcome === 'failed') outcome = await sendTicketWhatsApp({ eventId, registrationId: result.registration_id, qrToken });
-      whatsappSent = outcome === 'sent';
-      if (outcome === 'failed' || outcome === 'no_phone') {
-        await recordPlatformActivity({
-          workspaceId: await resolveActivityWorkspace(eventId),
-          action: 'integration.delivery_failed',
-          resourceType: 'registration',
-          resourceId: result.registration_id,
-          outcome: 'failure',
-          errorCode: 'INTEGRATION_DELIVERY_FAILED',
-          correlationId: getActivityCorrelationId(),
-          metadata: { provider: 'whatsapp', eventType: 'qr_delivery', reason: outcome === 'no_phone' ? 'invalid_phone' : 'send_failed' },
-        });
-      }
-    }
-  }
-
-  return { qrToken, emailQueued, emailDeliveryFailed, whatsappSent };
+  return { qrToken, emailQueued, emailDeliveryFailed };
 }
