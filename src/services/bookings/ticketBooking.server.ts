@@ -10,6 +10,7 @@ import { refundUnusedTicketPayment } from '@/lib/payments/razorpay';
 import { issueInvoice } from '@/lib/payments/invoices.server';
 import { sendBookingTicketsEmail, sendTicketEmail } from '@/services/purchaseEmails.server';
 import { sendTicketWhatsApp, whatsappTicketsEnabled } from '@/services/whatsappTickets.server';
+import { ticketImagePng } from '@/lib/tickets/renderTicketImage.server';
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
 import { bookSeats, loadSeatMap, seatsForOrder } from '@/services/seating.server';
 import { seatKeysFrom } from '@/lib/seating/seatMap';
@@ -388,7 +389,11 @@ async function deliverTicket(
       // The first finisher of this order already sent it.
       whatsappSent = true;
     } else if (qrToken) {
-      const outcome = await sendTicketWhatsApp({ eventId, registrationId: result.registration_id, qrToken });
+      // Draw (and store) the ticket picture first, so WhatsApp's download of it is instant, then
+      // send; one retry, so a single hiccup does not leave a ticket unsent.
+      await ticketImagePng({ eventId, registrationId: result.registration_id, token: qrToken }).catch(() => null);
+      let outcome = await sendTicketWhatsApp({ eventId, registrationId: result.registration_id, qrToken });
+      if (outcome === 'failed') outcome = await sendTicketWhatsApp({ eventId, registrationId: result.registration_id, qrToken });
       whatsappSent = outcome === 'sent';
       if (outcome === 'failed' || outcome === 'no_phone') {
         await recordPlatformActivity({

@@ -1,6 +1,7 @@
 import 'server-only';
 import { ImageResponse } from 'next/og';
 import QRCode from 'qrcode';
+import { createHash } from 'node:crypto';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { cleanLocation } from '@/lib/events/cleanLocation';
 import { resolveWebsiteTheme } from '@/lib/events/websiteTheme';
@@ -104,8 +105,31 @@ export async function loadTicketImageData(input: { eventId: string; registration
 // tickets, or a booking emailing several) ran a Cloudflare Worker out of memory (error 1102).
 let renderQueue: Promise<unknown> = Promise.resolve();
 
-/** The ticket as PNG bytes, drawn after any render already in progress. */
+// A drawn ticket is kept in storage under a name only its own contents produce, so the page, the
+// email and WhatsApp's download of it all reuse one drawing instead of each drawing it again.
+const CACHE_BUCKET = 'event-flyers';
+const cachePath = (data: WebsiteTicketData) => `tickets/${createHash('sha256').update(JSON.stringify(data)).digest('hex')}.png`;
+
+/** The ticket as PNG bytes: from storage when drawn before, otherwise drawn now and stored. */
 async function drawTicketPng(data: WebsiteTicketData): Promise<ArrayBuffer> {
+  const path = cachePath(data);
+  const storage = createAdminClient().storage.from(CACHE_BUCKET);
+  try {
+    const { data: hit } = await storage.download(path);
+    if (hit) return await hit.arrayBuffer();
+  } catch {
+    // Not stored yet (or storage is down): draw it.
+  }
+  const png = await drawFreshTicketPng(data);
+  try {
+    await storage.upload(path, png, { contentType: 'image/png', upsert: true });
+  } catch (error) {
+    console.error('[ticket-image] could not store the drawn ticket', (error as Error)?.message);
+  }
+  return png;
+}
+
+async function drawFreshTicketPng(data: WebsiteTicketData): Promise<ArrayBuffer> {
   const fonts = await loadFonts();
   const run = renderQueue.then(async () => {
     const res = new ImageResponse(<WebsiteTicketCard d={data} />, {
