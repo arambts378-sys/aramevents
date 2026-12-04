@@ -593,6 +593,13 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
               </div>
               <p className="text-[13px] text-on-surface-variant">Pick as many seats as you need in one tier. Each seat gets its own ticket and QR code.</p>
             </div>
+            <p className="mb-4 flex items-start gap-2.5 rounded-xl border border-outline-variant/70 bg-primary/[0.06] px-4 py-3 text-[13px] leading-relaxed text-on-surface">
+              <span className="material-symbols-outlined mt-px text-[18px] text-primary" aria-hidden="true">info</span>
+              <span>
+                <strong className="font-semibold">For understanding only.</strong> This seat map shows how the venue is laid out. Seats are not
+                assigned to a fixed spot: your ticket is valid for the tier you choose.
+              </span>
+            </p>
             <SeatPicker
               eventId={event.id}
               seatMap={seatMap}
