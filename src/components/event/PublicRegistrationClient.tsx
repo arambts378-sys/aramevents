@@ -49,6 +49,32 @@ interface Props {
   seatMap?: SeatMap | null;
 }
 
+/**
+ * Asks the server to send this booking's tickets (one WhatsApp per ticket, one email with all of
+ * them). The server also sends them right after booking, but Cloudflare can cut that short; this is
+ * an ordinary request that runs to the end, and nothing is sent twice. While the server's own send
+ * is still running (or a send failed) it asks again a little later.
+ */
+async function sendTicketsNow(eventId: string, tickets: { registrationId: string; token: string }[]) {
+  if (!tickets.length) return;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 20000));
+    try {
+      const res = await fetch('/api/tickets/deliver', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId, tickets }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { whatsapp?: Record<string, string>; email?: string };
+      const outcomes = [...Object.values(data.whatsapp ?? {}), data.email];
+      if (!outcomes.some((o) => o === 'in_progress' || o === 'failed')) return;
+    } catch {
+      // Try again on the next round.
+    }
+  }
+}
+
 export default function PublicRegistrationClient({ themeStyle, paymentsEnabled = false, whatsappEnabled = false, event, settings, slug, walkathonDistances = [], isWalkathon = false, tickets = [], sponsorPackages = [], initialRole = 'attendee', initialTicketId, venueLayout = null, isConcert = false, phoneOtpRequired = false, seatMap = null }: Props) {
   /** Wraps a screen in the website's theme: colours, fonts and button corners. */
   const themed = (screen: React.ReactNode) => (
@@ -285,6 +311,11 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
         qrToken: result.qrToken,
         tickets: result.tickets,
       });
+      // Make sure every ticket goes out on WhatsApp and by email now (see sendTicketsNow).
+      void sendTicketsNow(
+        event.id,
+        (result.tickets ?? []).flatMap((t) => (t.qrToken ? [{ registrationId: t.registration_id, token: t.qrToken }] : [])),
+      );
     } catch {
       setFormError(paidOrderId
         ? `Your payment went through, but we couldn't confirm the registration. Contact the organizer with order ID ${paidOrderId}.`
