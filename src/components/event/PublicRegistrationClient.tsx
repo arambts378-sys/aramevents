@@ -11,7 +11,7 @@ import { TicketTemplate, renderTicketPng } from '../ticket/TicketTemplate';
 import { TicketImageView, fetchTicketImage, ticketFileName } from '../ticket/TicketImageView';
 import { createZip } from '@/lib/zip';
 import { SeatPicker } from './seating/SeatPicker';
-import { parseSeatKey, rowLabel, type SeatMap } from '@/lib/seating/seatMap';
+import { parseSeatKey, type SeatMap } from '@/lib/seating/seatMap';
 import SponsorRequestForm from './SponsorRequestForm';
 import { sponsorKindsOffered, sponsorOptionsFrom, type PublicSponsorPackage, type SponsorKind } from '@/lib/events/sponsors';
 
@@ -615,9 +615,6 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                 <p className="font-semibold">
                   {seatKeys.length} {seatKeys.length === 1 ? 'seat' : 'seats'} · {selectedTicket.name}
                 </p>
-                <p className="truncate text-on-surface-variant">
-                  {seatKeys.map((k) => { const s = parseSeatKey(seatMap, k); return s ? `${rowLabel(s.row)}${s.seat}` : k; }).join(', ')}
-                </p>
               </div>
               <button
                 type="button"
@@ -888,11 +885,6 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                       <div className="mb-4 flex items-center justify-between gap-3 text-[14px]">
                         <span className="min-w-0 truncate text-on-surface-variant">
                           {quantity} × <span className="font-medium text-on-surface">{selectedTicket.name}</span>
-                          {seated && seatMap && seatKeys.length > 0 && (
-                            <span className="block truncate text-[12px]">
-                              Seats {seatKeys.map((k) => { const s = parseSeatKey(seatMap, k); return s ? `${rowLabel(s.row)}${s.seat}` : k; }).join(', ')}
-                            </span>
-                          )}
                         </span>
                         <span className="shrink-0 whitespace-nowrap text-[18px] font-bold text-on-surface">
                           {totalPrice > 0 ? formatPaiseToINR(totalPrice) : 'Free'}

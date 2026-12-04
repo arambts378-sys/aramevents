@@ -468,9 +468,7 @@ const Row = memo(function Row({
                   ? { background: 'color-mix(in srgb, currentColor 12%, transparent)', border: '1px solid transparent', opacity: 0.55 }
                   : { background: 'transparent', border: `1.5px solid ${color}`, color }),
             }}
-          >
-            {number}
-          </button>
+          />
         );
       })}
       <span className={`${rowLetter} right-0`}>{label}</span>

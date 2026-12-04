@@ -115,9 +115,9 @@ export async function sendTicketWhatsApp(input: {
     });
     if (!imageUrl) throw new Error('No signing secret set, so the ticket image link cannot be made');
 
-    // "Tier 1 · Row T · Seat 42 (ARAM-REG-…)" with reserved seating, else just the ticket ID.
-    const seat = (reg.metadata as { seat_label?: string } | null)?.seat_label;
-    const ticket = seat ? `${seat} (${reg.registration_number})` : reg.registration_number;
+    // "Tier 1 (ARAM-REG-…)": the ticket type and its own ticket ID, no seat number.
+    const typeName = (reg.metadata as { ticket_type_name?: string } | null)?.ticket_type_name;
+    const ticket = typeName ? `${typeName} (${reg.registration_number})` : reg.registration_number;
     const when = param(eventWhen(event), 'To be announced');
     const where = param(event.location, 'To be announced');
     const bodyValues = [param(event.name, 'your event'), when, where, param(ticket, '-')];

@@ -8,7 +8,7 @@ import Module from 'node:module';
 
 // Stub the server-only guard, the database and the email helpers before loading the module.
 const rows: Record<string, Record<string, unknown>> = {
-  registrations: { registration_number: 'ARAM-REG-ABC123', person_id: 'p1', metadata: { seat_label: 'Tier 1 · Row A · Seat 12' } },
+  registrations: { registration_number: 'ARAM-REG-ABC123', person_id: 'p1', metadata: { ticket_type_name: 'Tier 1', seat_label: 'Tier 1 · Row A · Seat 12' } },
   events: { name: 'Chennai  Walkathon', start_date: '2026-12-20', start_time: '06:30', end_time: null, location: 'Marina Beach\nChennai' },
   people: { first_name: 'Asha', phone: '98765 43210' },
 };
@@ -115,7 +115,7 @@ describe('sendTicketWhatsApp', () => {
     // spaces are not allowed in template values.
     assert.deepEqual(
       [body.field_1, body.field_2, body.field_3, body.field_4],
-      ['Chennai Walkathon', 'Sun, 20 December 2026, 6:30 am', 'Marina Beach Chennai', 'Tier 1 · Row A · Seat 12 (ARAM-REG-ABC123)'],
+      ['Chennai Walkathon', 'Sun, 20 December 2026, 6:30 am', 'Marina Beach Chennai', 'Tier 1 (ARAM-REG-ABC123)'],
     );
     assert.equal(body.field_5, undefined);
   });

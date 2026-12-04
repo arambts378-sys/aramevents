@@ -165,9 +165,10 @@ export async function completeTicketRegistration(
       ? await supabase.from('event_ticket_types').select('name').eq('id', person.ticket_type_id).maybeSingle()
       : { data: null };
     const { data: ev } = await supabase.from('events').select('name').eq('id', eventId).maybeSingle();
-    const what = bookings.some((b) => b.seat_label)
-      ? `${bookings.length} × ${ticket?.name ?? 'Ticket'} — ${ev?.name ?? 'Event'} (${bookings.map((b) => b.seat_label?.replace(/^[^·]*·\s*/, '') ?? b.registration_number).join(', ')})`
-      : `${ticket?.name ?? 'Ticket'} — ${ev?.name ?? 'Event'} (${bookings[0].registration_number})`;
+    const what =
+      bookings.length > 1
+        ? `${bookings.length} × ${ticket?.name ?? 'Ticket'} — ${ev?.name ?? 'Event'} (${bookings.map((b) => b.registration_number).join(', ')})`
+        : `${ticket?.name ?? 'Ticket'} — ${ev?.name ?? 'Event'} (${bookings[0].registration_number})`;
     invoiceUrl = await issueInvoice({
       source: 'ticket',
       orderId: person.payment_order_id,
@@ -236,7 +237,8 @@ export async function completeTicketRegistration(
       registration_id: d.booking.registration_id,
       registration_number: d.booking.registration_number,
       qrToken: d.qrToken,
-      seatLabel: d.booking.seat_label,
+      // No row or seat on tickets: the page and downloads use the ticket type instead.
+      seatLabel: undefined,
       // The ticket image (same picture as the email and WhatsApp), as a signed link on this site.
       imageUrl: d.qrToken
         ? ticketImageUrl('', { eventId, registrationId: d.booking.registration_id, token: d.qrToken })
