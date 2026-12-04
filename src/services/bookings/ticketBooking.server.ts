@@ -9,7 +9,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { refundUnusedTicketPayment } from '@/lib/payments/razorpay';
 import { issueInvoice } from '@/lib/payments/invoices.server';
 import { sendBookingTicketsEmail, sendTicketEmail } from '@/services/purchaseEmails.server';
-import { isWhatsAppOptIn, sendTicketWhatsApp } from '@/services/whatsappTickets.server';
+import { sendTicketWhatsApp, whatsappTicketsEnabled } from '@/services/whatsappTickets.server';
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
 import { bookSeats, loadSeatMap, seatsForOrder } from '@/services/seating.server';
 import { seatKeysFrom } from '@/lib/seating/seatMap';
@@ -199,7 +199,8 @@ export async function completeTicketRegistration(
     }),
   );
   const first = tickets[0];
-  const wantsWhatsApp = isWhatsAppOptIn(person.whatsapp_opt_in);
+  // Every buyer's ticket also goes to their (WhatsApp-verified) number whenever WhatsApp is set up.
+  const wantsWhatsApp = whatsappTicketsEnabled();
 
   const notify = async () => {
     let combinedEmail = false;
@@ -372,11 +373,11 @@ async function deliverTicket(
     emailDeliveryFailed = true;
   }
 
-  // Ticket on WhatsApp, when the attendee asked for it
+  // Ticket on WhatsApp for every buyer, whenever WhatsApp is set up
   let whatsappSent = false;
-  if (isWhatsAppOptIn(personData.whatsapp_opt_in)) {
+  if (whatsappTicketsEnabled()) {
     const supabase = createAdminClient();
-    // Remember the choice, so the organizer's "Resend ticket" also sends it on WhatsApp.
+    // Remember it, so the organizer's "Resend ticket" also sends it on WhatsApp.
     const { data: reg } = await supabase.from('registrations').select('metadata').eq('id', result.registration_id).maybeSingle();
     await supabase
       .from('registrations')

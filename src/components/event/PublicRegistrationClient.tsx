@@ -121,10 +121,10 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
     emergency_contact_phone: ''
   });
   // Opt-in for the WhatsApp ticket. WhatsApp requires the attendee to ask for it.
-  const [whatsappOptIn, setWhatsappOptIn] = useState(true);
   // Proof from the server that this number was verified with a WhatsApp code. Editing the number voids it.
   const [phoneProof, setPhoneProof] = useState<{ phone: string; token: string } | null>(null);
-  const sendOnWhatsApp = whatsappEnabled && whatsappOptIn;
+  // Every ticket is also sent on WhatsApp to the verified number whenever WhatsApp is set up.
+  const sendOnWhatsApp = whatsappEnabled;
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successData, setSuccessData] = useState<{ registration_number: string, emailQueued?: boolean, emailDeliveryFailed?: boolean, whatsappSent?: boolean, qrToken?: string, invoiceUrl?: string | null, tickets?: { registration_number: string; qrToken?: string; seatLabel?: string; imageUrl?: string | null }[] } | null>(null);
@@ -809,19 +809,10 @@ export default function PublicRegistrationClient({ themeStyle, paymentsEnabled =
                       />
                     )}
                     {whatsappEnabled && (
-                      <label className="-mt-2 flex cursor-pointer items-start gap-2.5 text-[14px] text-on-surface">
-                        <input
-                          type="checkbox"
-                          name="whatsapp_opt_in"
-                          checked={whatsappOptIn}
-                          onChange={(e) => setWhatsappOptIn(e.target.checked)}
-                          className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
-                        />
-                        <span>
-                          Also send my ticket on WhatsApp
-                          <span className="block text-[12px] text-on-surface-variant">To this number. Include the country code if it isn&rsquo;t an Indian number.</span>
-                        </span>
-                      </label>
+                      <p className="-mt-2 flex items-start gap-2 text-[13px] text-on-surface-variant">
+                        <span className="material-symbols-outlined mt-px text-[17px] text-primary" aria-hidden="true">chat</span>
+                        <span>Your ticket is also sent on WhatsApp to this number. Include the country code if it isn&rsquo;t an Indian number.</span>
+                      </p>
                     )}
                     {!isConcert && (
                     <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
