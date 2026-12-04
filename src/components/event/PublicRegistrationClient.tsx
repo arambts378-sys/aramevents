@@ -65,7 +65,8 @@ async function sendTicketsNow(eventId: string, tickets: { registrationId: string
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ eventId, tickets }),
       });
-      if (!res.ok) return;
+      if (res.status === 400 || res.status === 404) return;
+      if (!res.ok) continue;
       const data = (await res.json()) as { whatsapp?: Record<string, string>; email?: string };
       const outcomes = [...Object.values(data.whatsapp ?? {}), data.email];
       if (!outcomes.some((o) => o === 'in_progress' || o === 'failed')) return;

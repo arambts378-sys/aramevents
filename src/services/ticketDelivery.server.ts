@@ -1,6 +1,5 @@
 import 'server-only';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { ticketImagePng } from '@/lib/tickets/renderTicketImage.server';
 import { sendBookingTicketsEmail, sendTicketEmail } from '@/services/purchaseEmails.server';
 import { sendTicketWhatsApp, whatsappTicketsEnabled } from '@/services/whatsappTickets.server';
 import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorkspace } from '@/services/platformActivity.server';
@@ -8,9 +7,14 @@ import { getActivityCorrelationId, recordPlatformActivity, resolveActivityWorksp
 /*
  * Sends a booking's tickets: one WhatsApp message per ticket and one email with every ticket.
  *
- * Two callers try this for every paid booking: the server right after booking (which Cloudflare may
- * cut off once the response is sent) and the buyer's confirmation page (an ordinary request that
- * runs to the end). A database claim (claim_ticket_delivery) makes sure each ticket goes out once.
+ * Three callers try this: the server right after booking, the buyer's confirmation page, and a
+ * database timer every minute (deliver-pending) for anything still unsent, so a ticket goes out
+ * even if the first two were cut off. A database claim (claim_ticket_delivery) makes sure each
+ * ticket goes out once.
+ *
+ * Nothing here draws a ticket picture: drawing takes a lot of memory, and a Worker that ran out
+ * mid-send was killed with the send. WhatsApp downloads the picture from the image route, and the
+ * email links it (or attaches it, when already drawn).
  */
 
 export type ChannelOutcome = 'sent' | 'already_sent' | 'in_progress' | 'failed' | 'skipped';
@@ -78,11 +82,7 @@ export async function usesAramEmail(eventId: string, paid: boolean) {
   return !data;
 }
 
-/**
- * Sends every ticket of one booking that has not gone out yet. Pictures are drawn one at a time and
- * stored first (the email and WhatsApp both use them); each WhatsApp goes as soon as its picture is
- * ready, the email as soon as all are. Never throws.
- */
+/** Sends every ticket of one booking that has not gone out yet. Never throws. */
 export async function deliverBookingTickets(input: {
   eventId: string;
   tickets: { registrationId: string; qrToken?: string | null }[];
@@ -94,22 +94,13 @@ export async function deliverBookingTickets(input: {
   const result: BookingDeliveryResult = { whatsapp: {}, email: input.email && tickets.length ? 'failed' : 'skipped' };
   if (!tickets.length) return result;
 
-  let drawing: Promise<void> = Promise.resolve();
-  const pictureReady = tickets.map((t) => {
-    drawing = drawing.then(async () => {
-      await ticketImagePng({ eventId, registrationId: t.registrationId, token: t.qrToken }).catch(() => null);
-    });
-    return drawing;
-  });
-
   const sendWhatsApp = async () => {
     if (!whatsappTicketsEnabled()) {
       for (const t of tickets) result.whatsapp[t.registrationId] = 'skipped';
       return;
     }
-    for (const [i, t] of tickets.entries()) {
+    for (const t of tickets) {
       try {
-        await pictureReady[i];
         if (!(await claim(t.registrationId, 'whatsapp'))) {
           result.whatsapp[t.registrationId] = await busyReason(t.registrationId, 'whatsapp');
           continue;
@@ -129,7 +120,11 @@ export async function deliverBookingTickets(input: {
   };
 
   const sendEmail = async () => {
-    if (!input.email) return;
+    if (!input.email) {
+      // Not Aram's email to send (the event's own email integration sends it): nothing left to do.
+      for (const t of tickets) await finish(t.registrationId, 'email', true);
+      return;
+    }
     try {
       // The booking's email is claimed on the ticket its invoice belongs to (else the first), and
       // that ticket leads the email, which is where the email looks up the invoice.
@@ -142,7 +137,6 @@ export async function deliverBookingTickets(input: {
       const lead = (inv?.registration_id as string | undefined) ?? tickets[0].registrationId;
       const ordered = [...tickets].sort((a, b) => Number(b.registrationId === lead) - Number(a.registrationId === lead));
       const invoiceUrl = inv?.access_token ? `/invoices/${inv.access_token}` : null;
-      await Promise.all(pictureReady);
       if (!(await claim(lead, 'email'))) {
         result.email = await busyReason(lead, 'email');
         return;
@@ -152,6 +146,8 @@ export async function deliverBookingTickets(input: {
           ? await sendBookingTicketsEmail({ eventId, tickets: ordered.map((t) => ({ registrationId: t.registrationId, qrToken: t.qrToken })), invoiceUrl })
           : await sendTicketEmail({ eventId, registrationId: lead, qrToken: ordered[0].qrToken, invoiceUrl });
       await finish(lead, 'email', sent);
+      // One email carries every ticket: mark the others too, so none is retried on its own.
+      if (sent) for (const t of ordered) if (t.registrationId !== lead) await finish(t.registrationId, 'email', true);
       result.email = sent ? 'sent' : 'failed';
       if (!sent) await logFailure(eventId, lead, 'email', 'send_failed');
     } catch (error) {

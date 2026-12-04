@@ -14,7 +14,8 @@ const stubs: Record<string, unknown> = {
   '@/services/ticketService': { formatPaiseToINR: (p: number) => `₹${(p / 100).toLocaleString('en-IN')}` },
   '@/services/organizerMailer': { sendTransactionalEmail: async () => undefined },
   '@/services/qrCredentials': { qrCredentialsService: { ticketToken: async () => null } },
-  '@/lib/tickets/renderTicketImage.server': { ticketImagePng: async () => null },
+  '@/lib/tickets/renderTicketImage.server': { storedTicketPng: async () => null },
+  '@/lib/whatsapp/ticketImageLink': { ticketImageUrl: () => 'https://aram.events/api/whatsapp/ticket-image/ticket.png?s=x' },
 };
 const moduleWithLoad = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
 const realLoad = moduleWithLoad._load;
@@ -66,5 +67,19 @@ describe('booking email', () => {
     });
     assert.ok(!mail.html.includes('<script>'));
     assert.ok(mail.html.includes('&lt;b&gt;Ram&lt;/b&gt;'));
+  });
+
+  test('a ticket picture linked from the site is shown by its address, not as an attachment', () => {
+    const mail = emails.buildBookingTicketsEmail({
+      to: 'buyer@example.com',
+      firstName: 'Asha',
+      eventName: 'Concert',
+      when: 'Sat 12 Dec',
+      venue: 'Hall',
+      invoice: null,
+      tickets: [{ registrationNumber: 'ARAM-REG-1', ticketName: 'Tier 1', seat: null, qrCid: 'ticket-qr-1', picture: 'ticket', src: 'https://aram.events/t.png?a=1&b=2' }],
+    });
+    assert.ok(mail.html.includes('src="https://aram.events/t.png?a=1&amp;b=2"'), 'linked picture');
+    assert.doesNotMatch(mail.html, /cid:ticket-qr-1/);
   });
 });

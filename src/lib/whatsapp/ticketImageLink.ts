@@ -33,10 +33,10 @@ function sign(ref: TicketImageRef, expires: number, key: string) {
 }
 
 /** The public URL of a ticket's image, or null when no signing secret is set. */
-export function ticketImageUrl(baseUrl: string, ref: TicketImageRef, now = Date.now()): string | null {
+export function ticketImageUrl(baseUrl: string, ref: TicketImageRef, now = Date.now(), ttlSeconds = LINK_TTL_SECONDS): string | null {
   const key = secret();
   if (!key) return null;
-  const expires = Math.floor(now / 1000) + LINK_TTL_SECONDS;
+  const expires = Math.floor(now / 1000) + ttlSeconds;
   const params = new URLSearchParams({
     e: ref.eventId,
     r: ref.registrationId,
