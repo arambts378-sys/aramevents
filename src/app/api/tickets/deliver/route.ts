@@ -17,8 +17,10 @@ const sameToken = (a: string, b: string) => a.length === b.length && timingSafeE
  * is ever sent twice (see ticketDelivery.server.ts).
  */
 export async function POST(req: NextRequest) {
-  const body = (await req.json().catch(() => ({}))) as { eventId?: unknown; tickets?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { eventId?: unknown; tickets?: unknown; channel?: unknown };
   const eventId = typeof body.eventId === 'string' ? body.eventId : '';
+  // One piece only ('whatsapp' for the tickets given, or the booking 'email'), else both.
+  const channels: ('whatsapp' | 'email')[] | undefined = body.channel === 'whatsapp' || body.channel === 'email' ? [body.channel] : undefined;
   const list = Array.isArray(body.tickets) ? body.tickets.slice(0, MAX_TICKETS) : [];
   const wanted = list
     .map((t) => t as { registrationId?: unknown; token?: unknown })
@@ -47,6 +49,6 @@ export async function POST(req: NextRequest) {
   if (!tickets.length) return NextResponse.json({ ok: false, error: 'Tickets not found.' }, { status: 404 });
 
   const paid = Boolean((byId.get(tickets[0].registrationId)?.metadata as { payment_order_id?: string } | null)?.payment_order_id);
-  const result = await deliverBookingTickets({ eventId, tickets, email: await usesAramEmail(eventId, paid) });
+  const result = await deliverBookingTickets({ eventId, tickets, email: await usesAramEmail(eventId, paid), channels });
   return NextResponse.json({ ok: true, ...result }, { headers: { 'Cache-Control': 'no-store' } });
 }

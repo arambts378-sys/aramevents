@@ -50,30 +50,42 @@ interface Props {
 }
 
 /**
- * Asks the server to send this booking's tickets (one WhatsApp per ticket, one email with all of
- * them). The server also sends them right after booking, but Cloudflare can cut that short; this is
- * an ordinary request that runs to the end, and nothing is sent twice. While the server's own send
- * is still running (or a send failed) it asks again a little later.
+ * Sends this booking's tickets the moment it is confirmed: each ticket's WhatsApp message and the
+ * booking email (every ticket in one email) as separate requests, all at once, so 8 tickets go out
+ * together and no request is big enough to be cut off. The server also sends them right after
+ * booking and a database timer retries anything left; claims in the database make sure each ticket
+ * goes out exactly once, whoever sends it. A piece still being sent elsewhere, or that failed, is
+ * asked for again a few seconds later.
  */
-async function sendTicketsNow(eventId: string, tickets: { registrationId: string; token: string }[]) {
-  if (!tickets.length) return;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    if (attempt) await new Promise((resolve) => setTimeout(resolve, 20000));
+const SEND_RETRY_DELAYS_MS = [3000, 6000, 10000, 15000, 25000, 40000];
+
+async function sendPiece(eventId: string, tickets: { registrationId: string; token: string }[], channel: 'whatsapp' | 'email') {
+  for (let attempt = 0; attempt <= SEND_RETRY_DELAYS_MS.length; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, SEND_RETRY_DELAYS_MS[attempt - 1]));
     try {
       const res = await fetch('/api/tickets/deliver', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventId, tickets }),
+        body: JSON.stringify({ eventId, tickets, channel }),
+        keepalive: true,
       });
       if (res.status === 400 || res.status === 404) return;
       if (!res.ok) continue;
       const data = (await res.json()) as { whatsapp?: Record<string, string>; email?: string };
-      const outcomes = [...Object.values(data.whatsapp ?? {}), data.email];
+      const outcomes = channel === 'email' ? [data.email] : Object.values(data.whatsapp ?? {});
       if (!outcomes.some((o) => o === 'in_progress' || o === 'failed')) return;
     } catch {
       // Try again on the next round.
     }
   }
+}
+
+async function sendTicketsNow(eventId: string, tickets: { registrationId: string; token: string }[]) {
+  if (!tickets.length) return;
+  await Promise.all([
+    sendPiece(eventId, tickets, 'email'),
+    ...tickets.map((t) => sendPiece(eventId, [t], 'whatsapp')),
+  ]);
 }
 
 export default function PublicRegistrationClient({ themeStyle, paymentsEnabled = false, whatsappEnabled = false, event, settings, slug, walkathonDistances = [], isWalkathon = false, tickets = [], sponsorPackages = [], initialRole = 'attendee', initialTicketId, venueLayout = null, isConcert = false, phoneOtpRequired = false, seatMap = null }: Props) {
